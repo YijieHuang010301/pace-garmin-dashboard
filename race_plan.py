@@ -35,6 +35,11 @@ def estimate_time(seconds, have_m, want_m):
     return seconds * (want_m / have_m) ** 1.06
 
 
+def threshold_equivalent_pace(benchmark):
+    distance_in_hour = benchmark["meters"] * (3600 / benchmark["seconds"]) ** (1 / 1.06)
+    return 3600000 / distance_in_hour
+
+
 def goal_inputs(payload, today, activities):
     race = iso(payload.get("raceDate"))
     distance = payload.get("distance")
@@ -86,8 +91,7 @@ def goal_summary(goal):
     paces = {}
     equivalent = None
     if benchmark:
-        threshold_speed = benchmark["meters"] * (3600 / benchmark["seconds"]) ** (1/1.06) / 3600
-        threshold = 1000 / threshold_speed
+        threshold = threshold_equivalent_pace(benchmark)
         at_5k = estimate_time(benchmark["seconds"], benchmark["meters"], 5000) / 5
         at_goal = estimate_time(benchmark["seconds"], benchmark["meters"], meters)
         equivalent = round(at_goal)

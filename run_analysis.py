@@ -9,11 +9,11 @@ from zipfile import BadZipFile, ZipFile
 
 from garmin_fit_sdk import Decoder, Stream
 
-from garmin import GarminError, iso_day, number, rows, running
+from garmin import GarminError, iso_day, number, running, threshold_pace
+from training_metrics import zone_profile
 
 
 METRICS = ("pace", "hr", "cadence", "elevation", "power")
-ZONE_FLOORS = tuple(f"zone{i}Floor" for i in range(1, 6))
 MAX_FIT_BYTES = 18 * 1024 * 1024
 
 
@@ -166,16 +166,11 @@ def kilometer_splits(points, clocks):
 
 
 def heart_zones(zone_data, points, clocks):
-    options = rows(zone_data)
-    selected = next((row for row in options if "run" in str(row.get("sport", "")).lower()), None)
-    if not selected:
-        selected = next((row for row in options if str(row.get("sport", "")).lower() in
-                         {"", "all", "default", "generic", "other", "general"}), None)
-    if not selected:
+    profile = zone_profile(zone_data)
+    if not profile:
         return []
-    floors = [number(selected.get(key), 25, 250) for key in ZONE_FLOORS]
-    if any(value is None for value in floors) or floors != sorted(set(floors)):
-        return []
+    definitions = profile["zones"]
+    floors = [zone["floor"] for zone in definitions]
     times = [0] * 6
     for index, point in enumerate(points[1:], start=1):
         hr = point["hr"]
@@ -184,11 +179,10 @@ def heart_zones(zone_data, points, clocks):
             times[bisect_right(floors, hr)] += dt
     if not sum(times):
         return []
-    return [{"name": f"Z{index}" if index else "低于 Z1",
-             "floor": floors[index - 1] if index else None,
-             "ceil": floors[index] - 1 if index < len(floors) else None,
-             "seconds": round(seconds)}
-            for index, seconds in enumerate(times) if index or seconds]
+    total = sum(times)
+    return [{**zone, "seconds": round(seconds), "share": round(100 * seconds / total, 1)}
+            for zone, seconds in zip([{"name": "低于 Z1", "floor": None, "ceil": floors[0]-1}, *definitions], times)
+            if zone["floor"] is not None or seconds]
 
 
 def series(points):
@@ -240,6 +234,44 @@ def splits_note(splits, elevation_gain, total_meters):
     return notes
 
 
+def coaching(splits, laps, zones, duration, effect, label=""):
+    """Turn observed session execution into short, conditional coaching advice."""
+    label = str(label or "").upper()
+    measured = sum(row["seconds"] for row in zones)
+    reliable_hr = bool(duration and measured >= max(180, duration * .65))
+    lower = sum(row["seconds"] for row in zones if row["name"] in {"低于 Z1", "Z1", "Z2"})
+    higher = sum(row["seconds"] for row in zones if row["name"] in {"Z4", "Z5"})
+    quality_label = any(word in label for word in ("THRESHOLD", "VO2", "SPRINT", "ANAEROBIC", "TEMPO"))
+    if quality_label or (effect or 0) >= 4 or reliable_hr and higher / measured >= .20:
+        intensity = "把它计入本周质量课。到下一次质量训练之间，可以安排轻松跑或休息。"
+    elif reliable_hr and lower / measured >= .70:
+        intensity = ("有氧长跑可以继续用能交谈的强度完成，坡段优先守住用力感。" if duration >= 4200 else
+                     "如果原目标是轻松跑，这次的强度分布与目标一致。下次可以延续这种用力感，让配速随地形变化。")
+    elif reliable_hr:
+        intensity = "下次先定这堂课的目的。恢复日把用力控制在能交谈的水平，质量课则用主训练段来评估强度。"
+    else:
+        intensity = "这次可先用分段和主观用力复盘。记录训练结束时的 RPE，有助于区分轻松跑与质量课。"
+
+    complete = [row for row in splits if row["meters"] >= 995 and row["pace"]]
+    if quality_label and len(laps) >= 3:
+        execution = "复盘时把热身和组间慢跑分开看。对照同距离工作圈，检查最后两组是否还能守住用力感和动作。"
+    elif len(complete) >= 4:
+        half = len(complete) // 2
+        first, last = complete[:half], complete[-half:]
+        early, late = (mean(row["pace"] for row in group) for group in (first, last))
+        if late > early * 1.05:
+            execution = "如果原计划是匀速跑，而且后段坡度相近，下次开跑前 1–2 公里可收一点，进入节奏后再提速。"
+        elif late < early * .95:
+            execution = "后段提速可以留作渐进跑的做法。如果是恢复课，后程也尽量维持原定的轻松强度。"
+        else:
+            execution = "匀速训练可以沿用这次的节奏，下一次试着把注意力放在相似配速下的心率和呼吸是否更轻松。"
+    elif len(laps) >= 3:
+        execution = "若有分组训练，手动计圈把热身、工作组和恢复分开，下一次就能逐组核对执行质量。"
+    else:
+        execution = None
+    return [{"title": "强度安排", "text": intensity}] + ([{"title": "下次怎么跑", "text": execution}] if execution else [])
+
+
 def review(activity, original, zone_data, fallback=None):
     if not isinstance(activity, dict):
         raise GarminError("Garmin 没有返回该活动。")
@@ -280,6 +312,7 @@ def review(activity, original, zone_data, fallback=None):
             segments.append({"lap": index, "meters": round(meters), "seconds": round(seconds),
                              "pace": sec_per_km(meters, seconds), "hr": number(lap.get("avg_heart_rate"), 25, 250),
                              "cadence": round(raw_cad * multiplier) if raw_cad else None})
+    profile = zone_profile(zone_data)
     return {
         "id": str(activity.get("activityId") or (fallback or {}).get("id") or ""),
         "date": iso_day(start), "name": str(activity.get("activityName") or "Garmin 跑步")[:120],
@@ -291,7 +324,11 @@ def review(activity, original, zone_data, fallback=None):
         "load": number(raw.get("activityTrainingLoad")), "stride": number(raw.get("strideLength")),
         "contact": number(raw.get("groundContactTime")), "oscillation": number(raw.get("verticalOscillation")),
         "power": number(raw.get("averagePower")), "series": series(points), "splits": split_data[:250],
-        "laps": segments[:250], "zones": zones, "notes": notes,
+        "thresholdPace": threshold_pace(raw.get("lactateThresholdSpeed")),
+        "thresholdHR": number(raw.get("lactateThresholdHeartRate"), 60, 240),
+        "laps": segments[:250], "zones": zones, "notes": notes, "zoneProfile": profile,
+        "coach": coaching(split_data, segments, zones, duration, number(raw.get("trainingEffect"), 0, 5),
+                          raw.get("trainingEffectLabel")),
         "hasFit": bool(points),
     }
 
@@ -313,4 +350,5 @@ def demo_review(activity):
     return {**activity, "meters": meters, "pace": pace, "elapsed": duration + 18,
             "avgHR": 147, "maxHR": 159, "cadence": 174, "elevation": 25,
             "anaerobic": .1, "stride": 108, "contact": 244, "oscillation": 7.9, "power": 245,
-            "series": data, "splits": splits, "laps": [], "zones": [], "notes": notes, "hasFit": True}
+            "series": data, "splits": splits, "laps": [], "zones": [], "notes": notes, "hasFit": True,
+            "coach": coaching(splits, [], [], duration, activity.get("effect"))}

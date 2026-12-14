@@ -45,6 +45,11 @@ let data;
 let localeRange = 7;
 let chartMetric = "minutes";
 let selectedBar;
+const trendRanges = [[7,"7 天"],[30,"1 个月"],[90,"3 个月"],[365,"1 年"]];
+const trendResponses = new Map();
+const trendRequests = new Set();
+let trendSource;
+let trendPoll;
 let pendingCheck;
 let toastTimer;
 let actionRunning = false;
@@ -128,6 +133,12 @@ function showToast(message) {
 
 function render() {
   const active = currentView();
+  const trendKey = `${data.connected}/${data.lastSync}/${data.date}/${data.settings.timezone}`;
+  if (trendKey !== trendSource) {
+    trendResponses.clear();
+    trendRequests.clear();
+    trendSource = trendKey;
+  }
   paceSport.beforeRender();
   $("#page-title").textContent = views[active];
   $("#display-date").textContent = `${short(data.date)} · ${weekday(data.date)}`;
@@ -151,13 +162,14 @@ function render() {
   const shown = {
     overview: () => `${hero()}${healthCards()}<div class="dashboard-grid">${chart()}${planCard()}</div>${paceSport.recent()}`,
     runs: paceSport.runs,
-    trends: () => `${chart(true)}<div class="secondary-grid">${activityCard()}${goalCard()}</div>${healthCards(true)}`,
+    trends: () => `${paceSport.trainingSection()}<section class="training-chart-panel">${chart(true)}</section><div class="secondary-grid">${activityCard()}${goalCard()}</div>${healthCards(true)}`,
     health: paceSport.healthPage,
     plan: paceSport.planPage,
   };
   view.innerHTML = shown[active]();
   paintSparks();
   paceSport.afterRender(active);
+  ensureTrend(active === "health" ? paceSport.healthPeriod() : ["overview","trends"].includes(active) ? localeRange : 7);
 }
 
 function hero() {
@@ -236,9 +248,52 @@ function paintSparks() {
   });
 }
 
+function trendWindow(range) {
+  const remote = trendResponses.get(range);
+  return remote || {rows: data.timeline.slice(-Math.min(range,28)), grouping:"day",
+    analysis:data.healthTrends[range] || data.healthTrends[28], pending:range>7, ready:range===7};
+}
+
+function trendNotice(window) {
+  if (window.error) return `<p class="trend-coverage" role="status">${escapeHtml(window.error)}</p>`;
+  if (window.pending && data.connected) return '<p class="trend-coverage" role="status">正在补同步 Garmin 历史，先显示已有记录。</p>';
+  if (window.fromDate && window.toDate) {
+    const grouping = {day:"按天",week:"按周",month:"按月"}[window.grouping];
+    return `<p class="trend-coverage">${window.fromDate} 至 ${window.toDate} · ${grouping}</p>`;
+  }
+  return "";
+}
+
+function ensureTrend(range, force = false) {
+  clearTimeout(trendPoll);
+  if (range === 7 || trendRequests.has(range)) return;
+  const existing = trendResponses.get(range);
+  if (existing && !force) {
+    if (existing.pending) trendPoll = setTimeout(() => ensureTrend(range,true),3500);
+    return;
+  }
+  const source = trendSource;
+  trendRequests.add(range);
+  api(`/api/trends?period=${range}`).then(result => {
+    if (source === trendSource) trendResponses.set(range,result);
+  }).catch(error => {
+    if (source === trendSource) trendResponses.set(range,{...trendWindow(range),pending:false,error:error.message});
+  }).finally(() => {
+    if (source !== trendSource) return;
+    trendRequests.delete(range);
+    const page = currentView();
+    if ((["overview","trends"].includes(page) && localeRange === range) ||
+        (page === "health" && paceSport.healthPeriod() === range)) render();
+  });
+}
+
+function periodLabel(row) {
+  if (row.start && row.start !== row.date) return `${short(row.start)}–${short(row.date)}`;
+  return short(row.date);
+}
+
 function controls(range, metric, expanded) {
-  const options = [[7,"7 天"],[28,"28 天"]];
-  return `<div class="chart-controls" aria-label="时间范围">${options.map(([n,label]) =>
+  return `<div class="chart-controls" aria-label="时间范围">${trendRanges.map(([n,label]) =>
     `<button data-range="${n}" aria-pressed="${range===n}">${label}</button>`).join("")}</div>
     ${expanded ? `<div class="chart-controls" aria-label="图表指标">
     <button data-metric="minutes" aria-pressed="${metric==="minutes"}">时长</button>
@@ -248,32 +303,34 @@ function controls(range, metric, expanded) {
 function chart(expanded = false) {
   const metric = expanded ? chartMetric : "minutes";
   const unit = metric === "minutes" ? "分钟" : "负荷";
-  const rows = data.timeline.slice(-localeRange);
+  const window = trendWindow(localeRange);
+  const rows = window.rows;
   const values = rows.map(row => row[metric]);
   const total = values.reduce((a,b) => a+(b ?? 0),0);
   const highest = Math.max(...values.map(v => v ?? 0), 1);
   const step = Math.max(10, Math.ceil(highest / 30) * 10);
   const max = step * 3;
-  const partialLoad = metric === "load" && values.some(val => val === null);
-  const summary = partialLoad && !total ? "—" : total.toLocaleString("zh-CN");
+  const partialLoad = metric === "load" && rows.some(row => row.partialLoad || (row.load === null && row.covered !== false));
+  const summary = values.every(val=>val===null) || (partialLoad && !total) ? "—" : total.toLocaleString("zh-CN");
   const selected = rows.find(row => row.date === selectedBar);
   return `<section class="card chart-card ${expanded ? "expanded" : ""}" aria-labelledby="chart-title">
       <div class="card-heading"><div><h2 id="chart-title">${expanded ? (metric === "load" ? "训练负荷" : "训练时长") : "训练趋势"}</h2></div>
         <div class="chart-tools">${controls(localeRange,metric,expanded)}</div></div>
       <p class="chart-summary"><strong>${summary}</strong><span>${metric === "minutes" ? "分钟 · 累计训练" : (partialLoad ? "已记录的 Garmin 负荷" : "累计 Garmin 负荷")}</span></p>
+      ${trendNotice(window)}
       <div class="chart">
         <div class="chart-scale" aria-hidden="true">${[0,1,2,3].map(i => `<span style="top:${(3-i)*100/3}%">${step*i}</span>`).join("")}</div>
-        <div class="plot"><div class="bars ${localeRange===28?"dense":""}" style="--count:${rows.length}">${rows.map(row => {
+        <div class="plot"><div class="bars ${rows.length>17?"dense":""}" style="--count:${rows.length}">${rows.map(row => {
           const val = row[metric];
           const now = row.date === data.date;
-          const label = `${short(row.date)}，${val === null ? "Garmin 未提供负荷" : val + " " + unit}`;
+          const label = `${periodLabel(row)}，${val === null ? "暂无记录" : val + " " + unit}`;
           return `<div class="bar-wrap"><button class="bar ${now?"now":""} ${val===null?"missing":""} ${row.date===selectedBar?"selected":""}"
           style="--height:${100*(val || 0)/max}%" data-bar="${row.date}" aria-label="${label}" title="${label}"></button></div>`;
         }).join("")}</div></div>
         <div class="chart-days" style="--count:${rows.length}" aria-hidden="true">${rows.map((row,i) => {
           const now = row.date === data.date;
-          const display = localeRange === 7 || i === 1 || i % 7 === 6;
-          return `<span class="${now?"now":""}">${display ? (now ? "今天" : localeRange===7 ? weekday(row.date).replace("星期","周") : dateObj(row.date).getUTCDate()) : ""}</span>`;
+          const display = localeRange === 7 || now || i % Math.max(1,Math.ceil(rows.length/6)) === 0;
+          return `<span class="${now?"now":""}">${display ? (localeRange===7 ? (now ? "今天" : weekday(row.date).replace("星期","周")) : window.grouping==="month" ? dateObj(row.date).getUTCMonth()+1+"月" : short(row.date)) : ""}</span>`;
         }).join("")}</div>
       </div>
       <p class="chart-detail" id="chart-detail">${selected ? chartDetail(selected,metric) : (partialLoad ? "部分活动没有 Garmin 负荷记录" : "")}</p>
@@ -281,9 +338,9 @@ function chart(expanded = false) {
 }
 
 function chartDetail(row, metric) {
-  if (row[metric] === null) return `${short(row.date)} · Garmin 未提供负荷`;
+  if (row[metric] === null) return `${periodLabel(row)} · ${row.covered === false ? "暂无同步记录" : "暂无此指标"}`;
   const unit = metric === "minutes" ? "分钟" : "负荷";
-  return `${short(row.date)} · ${row[metric]} ${unit} · ${row.count} 项活动`;
+  return `${periodLabel(row)} · ${row[metric]} ${unit} · ${row.count} 项活动`;
 }
 
 function planIcon(kind) {
@@ -490,7 +547,7 @@ document.addEventListener("click", event => {
     selectedBar = control.dataset.bar;
     $(".bar.selected")?.classList.remove("selected");
     control.classList.add("selected");
-    const row = data.timeline.find(item => item.date === selectedBar);
+    const row = trendWindow(localeRange).rows.find(item => item.date === selectedBar);
     $("#chart-detail").textContent = chartDetail(row,currentView()==="trends"?chartMetric:"minutes");
     return;
   }

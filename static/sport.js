@@ -23,7 +23,7 @@ const paceSport = (() => {
   let historyOffset = 0;
   let activeMetric = "pace";
   let activeHealth = "hrv";
-  let healthRange = 28;
+  let healthRange = 7;
   let sleepDay;
   let selectedWeek;
   let selectedSplit = "splits";
@@ -297,12 +297,12 @@ const paceSport = (() => {
 
   function zonesCard(record) {
     if (!record.zones.length) return "";
-    const total = record.zones.reduce((sum,z)=>sum+z.seconds,0);
-    return `<section class="card sport-card">${header("心率区间", "", "以 Garmin 当前区间设置和本次采样计算")}
-      <div class="zone-list">${record.zones.map((z,index)=>`<div class="zone-row">
-      <strong>${z.name}</strong><small>${z.floor === null ? `≤${z.ceil}` : z.ceil === null ? `≥${z.floor}` : `${z.floor}–${z.ceil}`} bpm</small>
-      <span class="zone-track"><span style="width:${total?100*z.seconds/total:0}%;--zone-color:${["#a3acc2","#91abc9","#69b4a7","#a495e6","#d88aa7","#e39b73"][index]}"></span></span>
-      <span>${runningTime(z.seconds)}</span></div>`).join("")}</div></section>`;
+    const method = zoneDescription(record.zoneProfile);
+    return `<section class="card sport-card">${header("心率区间", "", `${method || "Garmin 当前设置"} · 按有效心率采样计时`)}
+      <div class="zone-list">${record.zones.map(z=>`<div class="zone-row zone-row-share">
+      <strong>${z.name}</strong><small>${zoneRange(z)} bpm</small>
+      <span class="zone-track"><span style="width:${z.share}%;--zone-color:${zonePalette[Number(z.name.slice(1))||0]}"></span></span>
+      <span>${runningTime(z.seconds)} <small>· ${z.share}%</small></span></div>`).join("")}</div></section>`;
   }
 
   function runDetail(id) {
@@ -329,7 +329,12 @@ const paceSport = (() => {
       <h2>${escapeHtml(run.name)}</h2><p>${run.date?short(run.date):"Garmin 记录"} · 跑步复盘</p></div></div>
       <section class="sport-stat-grid" aria-label="跑步摘要">${metrics.map(x=>stat(...x)).join("")}</section>
       <section class="card sport-card sport-insight">${header("本次训练总结")}<ul>${run.notes.map(note=>`<li>${escapeHtml(note)}</li>`).join("")}</ul></section>
+      <section class="card sport-card coach-card">${header("教练点评", "", "根据本次记录给出的训练建议")}
+      <dl>${(run.coach || []).map(item=>`<div><dt>${escapeHtml(item.title)}</dt><dd>${escapeHtml(item.text)}</dd></div>`).join("")}</dl></section>
       ${runChart(run)}${splitTable(run)}${zonesCard(run)}
+      ${has(run.thresholdPace) || has(run.thresholdHR)?`<section class="card sport-card">${header("Garmin 阈值记录")}
+      <dl class="sport-data-list">${has(run.thresholdPace)?`<div><dt>阈值配速</dt><dd>${runningTime(run.thresholdPace)} /公里</dd></div>`:""}
+      ${has(run.thresholdHR)?`<div><dt>阈值心率</dt><dd>${run.thresholdHR} bpm</dd></div>`:""}</dl></section>`:""}
       ${extras.length?`<section class="card sport-card">${header("训练效果与跑姿")}
       <dl class="sport-data-list">${extras.map(([label,reading,unit])=>`<div><dt>${label}</dt><dd>${value("",reading)} <small>${unit}</small></dd></div>`).join("")}</dl></section>`:""}`;
   }
@@ -344,33 +349,35 @@ const paceSport = (() => {
       · 基线 ${measure.referenceCount} 天</p>`;
   }
 
-  function sleepCard(rows) {
+  function sleepCard(rows, grouping) {
     const defined = rows.filter(row => stages.some(([key])=>has(row[key])));
     if (!defined.length) return `<section class="card sport-card">${header("睡眠阶段")}
       ${empty("这个时段没有已同步的睡眠阶段记录。")}</section>`;
     const current = defined.find(row=>row.date===sleepDay) || defined.at(-1);
     const duration = row => stages.reduce((sum,[key]) => sum+(row[key] || 0),0);
     const max = Math.max(3600,...rows.map(duration));
-    return `<section class="card sport-card">${header("睡眠阶段", "", "点击某一晚，查看 Garmin 估算的阶段时长")}
+    const daily = grouping === "day";
+    return `<section class="card sport-card">${header("睡眠阶段", "", daily ? "点击某一晚，查看 Garmin 估算的阶段时长" : "点击一段，查看有记录夜晚的平均阶段时长")}
       <div class="sleep-stage-chart" style="--stage-count:${rows.length}">${rows.map(row => {
         const selected = current.date === row.date;
-        return `<button class="stage-day${selected?" selected":""}" data-sleep-date="${row.date}" aria-pressed="${selected}" aria-label="${short(row.date)}${duration(row)? `，${sleepTime(row.sleepSeconds)}`:"，暂无阶段数据"}">
+        return `<button class="stage-day${selected?" selected":""}" data-sleep-date="${row.date}" aria-pressed="${selected}" aria-label="${periodLabel(row)}${duration(row)? `，${sleepTime(row.sleepSeconds)}`:"，暂无阶段数据"}">
           ${stages.slice().reverse().map(([key,,color]) => has(row[key])?
              `<span style="height:${100*row[key]/max}%;--stage-color:${color}"></span>`:"").join("")}
         </button>`;
       }).join("")}</div>
       <div class="line-chart-dates"><span>${short(rows[0].date)}</span><span>${short(rows.at(-1).date)}</span></div>
-      <p class="sleep-stage-title"><strong>${short(current.date)}</strong> · 睡着 ${sleepTime(current.sleepSeconds)}${has(current.sleepScore)?` · 评分 ${current.sleepScore}`:""}</p>
+      <p class="sleep-stage-title"><strong>${periodLabel(current)}</strong> · ${daily ? "睡着" : `睡眠中位数（${current.stageNights} 晚有阶段记录）`} ${sleepTime(current.sleepSeconds)}${has(current.sleepScore)?` · 评分 ${current.sleepScore}`:""}</p>
       <div class="stage-key">${stages.map(([key,label,color])=>`<div><span><i style="--stage-color:${color}"></i>${label}</span><strong>${sleepTime(current[key])}</strong></div>`).join("")}</div>
     </section>`;
   }
 
   function healthPage() {
-    const rows = data.timeline.slice(-healthRange);
-    const analysis = data.healthTrends[healthRange];
+    const window = trendWindow(healthRange);
+    const rows = window.rows;
+    const analysis = window.analysis;
     const metric = activeHealth;
     const labels = healthMetrics[metric];
-    const lines = rows.map((row,index)=>({x:index,y:row[metric],label:short(row.date)}));
+    const lines = rows.map((row,index)=>({x:index,y:row[metric],label:periodLabel(row)}));
     const quick = ["restingHR","hrv","sleepSeconds"].map(key=>{
       const info = analysis.metrics[key];
       const cfg = healthMetrics[key];
@@ -378,7 +385,8 @@ const paceSport = (() => {
         info.count ? `${info.count} 天有记录 · 中位数` : "暂无测量");
     });
     return `<div class="sport-heading"><div><h2>个人恢复趋势</h2><p>根据佩戴和设备能力显示可用记录</p></div>
-      ${toggle([[7,"7 天"],[28,"28 天"]],healthRange,"health-range")}</div>
+      ${toggle(trendRanges,healthRange,"health-range")}</div>
+      ${trendNotice(window)}
       <div class="sport-stat-grid health-quick">${quick.join("")}</div>
       <section class="card sport-card sport-insight">${header(escapeHtml(analysis.context))}
       <ul>${analysis.signals.map(x=>`<li>${escapeHtml(x)}</li>`).join("")}</ul></section>
@@ -386,7 +394,202 @@ const paceSport = (() => {
       ${toggle(Object.entries(healthMetrics).map(([key,l])=>[key,l[0]]),metric,"health-metric")}
       ${lineChart("health",lines,metric,labels,{labels,baseline:analysis.metrics[metric]?.baseline})}
       ${healthCompare(analysis,metric)}</section>
-      ${sleepCard(rows)}`;
+      ${sleepCard(rows,window.grouping)}`;
+  }
+
+  const zoneMethods = {
+    HR_MAX:"最大心率", HR_RESERVE:"储备心率", LACTATE_THRESHOLD:"乳酸阈值心率", CUSTOM:"自定义",
+  };
+  const zonePalette = ["#8a9bb3","#75a8cc","#5ba891","#8671d2","#ca7498","#d89567"];
+  let intervalOverride = {};
+  let intervalOpen = false;
+  let intervalScroll = false;
+
+  function sourceText(reading) {
+    if (!reading) return "";
+    const descriptions = {garmin_activity:"Garmin 活动", garmin_zone:"Garmin 阈值区间设置",
+      manual:"手动录入", demo:"示例", estimate_benchmark:"按近期成绩估算",
+      estimate_split:"按 Garmin 5 公里分段估算"};
+    const prefix = descriptions[reading.source] || "";
+    return reading.date ? `${prefix} · ${short(reading.date)}` : prefix;
+  }
+
+  function zoneRange(zone) {
+    return zone.floor === null ? `≤${zone.ceil}` : zone.ceil === null ? `≥${zone.floor}` : `${zone.floor}–${zone.ceil}`;
+  }
+
+  function zoneDescription(profile) {
+    if (!profile) return "";
+    const label = profile.sport === "RUNNING" ? "Garmin 跑步区间" : "Garmin 通用区间";
+    return `${label}${zoneMethods[profile.method] ? ` · ${zoneMethods[profile.method]}` : ""}`;
+  }
+
+  function trainingSection() {
+    const {readings,zones} = data.trainingMetrics;
+    const pace = readings.thresholdPace, heart = readings.thresholdHR, vo2max = readings.vo2max;
+    const basis = zones ? [
+      has(zones.maxHR) && `最大心率 ${zones.maxHR} bpm`,
+      has(zones.restingHR) && `划区用静息心率 ${zones.restingHR} bpm`,
+      has(zones.thresholdHR) && `划区用阈值心率 ${zones.thresholdHR} bpm`,
+    ].filter(Boolean).join(" · ") : "";
+    return `<section class="card sport-card physiology-card">
+      ${header("跑步指标", '<button class="button" data-sport="threshold-edit">录入阈值</button>')}
+      <div class="sport-stat-grid health-quick">
+        ${stat("阈值配速",pace?runningTime(pace.value):"—",pace?"/公里":"",sourceText(pace)||"待 Garmin 记录或录入")}
+        ${stat("阈值心率",heart?heart.value:"—",heart?"bpm":"",sourceText(heart)||"待 Garmin 记录或录入")}
+        ${stat("跑步 VO₂ max",vo2max?value("",vo2max.value):"—",vo2max?"ml/kg/min":"",sourceText(vo2max)||"待设备记录")}
+      </div>
+      <div class="physiology-zones">${header("心率区间",
+      '<button class="link-button" data-sport="interval-jump">间歇参考 →</button>',zoneDescription(zones))}
+      ${zones ? `<div class="zone-scale">${zones.zones.map((zone,i) => `<div style="--zone-color:${zonePalette[i+1]}">
+         <small>${zone.name}</small><strong>${zoneRange(zone)}</strong><span>bpm</span></div>`).join("")}</div>
+       ${basis?`<p class="small-print">${basis}</p>`:""}` : empty("同步后会显示 Garmin 账户配置的区间。")}</div>
+      </section>`;
+  }
+
+  function thresholdDialog() {
+    const manual = data.trainingMetrics.manual;
+    openDialog("录入测试阈值",`<p>可录入跑步测试中得到的阈值配速或阈值心率。这组参考会显示在跑步指标中。</p>
+      <form class="form" data-sport-form="threshold"><div class="form-row">
+      <label><span>阈值配速（分:秒 / 公里）</span><input name="pace" placeholder="4:25" inputmode="text"
+      value="${has(manual.thresholdPace)?runningTime(manual.thresholdPace):""}"></label>
+      <label><span>阈值心率（bpm）</span><input name="heart" type="number" min="60" max="240" step="1"
+      value="${has(manual.thresholdHR)?manual.thresholdHR:""}"></label></div>
+      <label><span>测试日期</span><input name="date" type="date" value="${manual.date || data.date}" max="${data.date}"></label>
+      <p class="small-print">两项均留空可清除手动参考。心率区间继续读取 Garmin 的配置。</p>
+      <p class="form-error" id="form-error" role="alert" hidden></p>
+      <div class="form-actions"><button class="button primary" type="submit">保存阈值</button></div></form>`);
+  }
+
+  async function saveThreshold(form, button) {
+    const values = new FormData(form);
+    const raw = values.get("pace").trim();
+    const seconds = raw ? parseTime(raw) : null;
+    if (raw && (!/^\d{1,2}:\d{2}$/.test(raw) || !seconds)) return formError("阈值配速请用分:秒填写。");
+    button.disabled = true;
+    try {
+      formError("");
+      await api("/api/threshold-reference",{thresholdPace:seconds,
+        thresholdHR:values.get("heart")===""?null:Number(values.get("heart")),date:values.get("date")});
+      await refresh(true);
+      closeDialog();
+      showToast("阈值参考已保存");
+    } catch (error) {
+      formError(error.message);
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+  }
+
+  function paceToFiveK(threshold) {
+    // The threshold reference corresponds to the 60-minute equivalent in the race planner.
+    return has(threshold) ? 3600*(5000 / (3600000/threshold))**1.06 : null;
+  }
+
+  function intervalSets(weekly, distance, normal, fraction) {
+    if (weekly === null) return `${normal[0]}–${normal[1]} 组`;
+    if (weekly === 0) return "先建立基础";
+    const maximum = Math.max(1,Math.min(normal[1],Math.floor(weekly*fraction/distance)));
+    const minimum = Math.min(maximum,normal[0]);
+    return maximum === minimum ? `${maximum} 组` : `${minimum}–${maximum} 组`;
+  }
+
+  function intervalTargets(threshold, fiveK) {
+    const fallbackFiveK = fiveK ?? paceToFiveK(threshold);
+    const slowRound = (x) => Math.round(x/5)*5;
+    const bound = (x,min,max) => Math.max(min,Math.min(max,x));
+    const longRep = has(threshold) ? [Math.round(threshold*2),Math.round((threshold+5)*2)] : null;
+    const fastPace = has(fallbackFiveK) ? fallbackFiveK/5 : null;
+    const shortRep = has(fastPace) ? [Math.round(fastPace*.4),Math.round((fastPace+8)*.4)] : null;
+    return {
+      longRep, shortRep, fastPace, longRest:longRep ?
+        [bound(slowRound(longRep[0]*.17),60,150),bound(slowRound(longRep[1]*.22),75,180)] : null,
+      shortRest:shortRep ?
+        [bound(slowRound(shortRep[0]*.65),30,100),bound(slowRound(shortRep[1]*.9),45,135)] : null,
+    };
+  }
+
+  function intervalRange(range) {
+    return range ? (range[0]===range[1]?runningTime(range[0]):`${runningTime(range[0])}–${runningTime(range[1])}`) : "—";
+  }
+
+  function intervalCard(name, subtitle, settings) {
+    return `<section class="card sport-card interval-card">
+      ${header(name,"",subtitle)}
+      <dl class="interval-measure">
+        <div><dt>建议组数</dt><dd>${settings.groups}</dd></div>
+        <div><dt>每组时间</dt><dd>${intervalRange(settings.rep)}</dd></div>
+        <div><dt>组间慢跑</dt><dd>${settings.rest?intervalRange(settings.rest):settings.defaultRest}</dd></div>
+      </dl>
+      ${settings.pace?`<p class="goal-meta">目标配速 ${paceText(settings.pace)}</p>`:""}
+      <p class="small-print">${settings.note}</p>
+    </section>`;
+  }
+
+  function intervalPanel() {
+    const reading = data.trainingMetrics.readings.thresholdPace;
+    const threshold = intervalOverride.threshold ?? reading?.value ?? null;
+    const fiveK = intervalOverride.fiveK;
+    const weekly = data.raceGoal?.baseKm ?? data.trainingMetrics.recentWeeklyKm;
+    const targets = intervalTargets(threshold,fiveK);
+    const long = intervalCard("2 km 间歇","阈值巡航 · 练持续输出",{
+      groups:intervalSets(weekly,2,[2,4],.10),rep:targets.longRep,rest:targets.longRest,defaultRest:"1:15–2:00",
+      pace:has(threshold)?[threshold,threshold+5]:null,
+      note:weekly > 0 && weekly < 40 ? "按这份周跑量，可以做 1 组 2 km，或把主训练拆成 2 × 1 km。" :
+        "从建议组数的下限起步。第一组先跑稳，后几组以维持配速和跑姿为目标。",
+    });
+    const short = intervalCard("400 m 间歇","5 公里节奏 · 练速度控制",{
+      groups:intervalSets(weekly,.4,[4,10],.08),rep:targets.shortRep,rest:targets.shortRest,defaultRest:"0:45–1:15",
+      pace:has(targets.fastPace)?[Math.round(targets.fastPace),Math.round(targets.fastPace+8)]:null,
+      note:"从建议组数的下限起步。每组尽量接近，最后一组仍能稳住动作。",
+    });
+    const reference = intervalOverride.threshold ? "使用上方填写的阈值配速" : sourceText(reading);
+    const rows = [210,225,240,255,270,285,300,315,330,345,360,390].map(pace => {
+      const item = intervalTargets(pace);
+      return `<tr${Math.abs((threshold??-100)-pace)<=2?' class="reference-active"':""}><th scope="row">${runningTime(pace)} /公里</th>
+        <td>${intervalRange(item.longRep)}</td><td>${intervalRange(item.longRest)}</td>
+        <td>${intervalRange(item.shortRep)}</td><td>${intervalRange(item.shortRest)}</td></tr>`;
+    });
+    return `<details id="interval-panel" class="card sport-card interval-panel"${intervalOpen?" open":""}>
+      <summary><span><strong>间歇参考</strong><small>2 公里和 400 米 · 组时与组间慢跑</small></span>${icon("right")}</summary>
+      <div class="interval-content"><section class="card sport-card interval-reference">${header("换算组时","",weekly>0?`当前周跑量参考 ${weekly.toFixed(1)} 公里`:"按训练经验选择组数下限")}
+      <form class="form" data-sport-form="interval">
+        <div class="form-row">
+          <label><span>阈值配速（分:秒 / 公里）</span><input name="pace" inputmode="text" value="${has(threshold)?runningTime(threshold):""}" placeholder="例如 4:20"></label>
+          <label><span>近期 5 公里成绩（分:秒，选填）</span><input name="fiveK" inputmode="text" value="${has(fiveK)?runningTime(fiveK):""}" placeholder="例如 20:00"></label>
+        </div>
+        <div class="form-actions"><button class="button primary" type="submit">计算组时和休息</button></div>
+        <p class="form-error" id="interval-error" role="alert" hidden></p>
+      </form>
+      <p class="small-print">${reference?escapeHtml(reference)+"。":""}${fiveK?"400 米按你填写的 5 公里成绩换算。":"400 米配速按阈值推算的 5 公里等效能力换算。"}</p>
+      </section>
+      <div class="interval-grid">${long}${short}</div>
+      <section class="card sport-card interval-steps">${header("怎么做一堂间歇课")}
+      <p>先做 12–20 分钟轻松热身，再选一种主训练。组间按表慢跑恢复，最后一组结束后直接进入 10–15 分钟放松跑。</p>
+      </section>
+      <section class="card sport-card">${header("配速对照表","","组间均为轻松慢跑，表中时间为每组参考。")}
+        <div class="sport-table-wrap"><table class="sport-table interval-table"><thead><tr>
+        <th>阈值配速</th><th>2 km 用时</th><th>组间</th><th>400 m 用时</th><th>组间</th></tr></thead>
+        <tbody>${rows.join("")}</tbody></table></div>
+        <p class="small-print">参考 V.O2 对阈值巡航和快慢交替训练的定义，组数按近期或填写的周跑量给出。 <a class="link-button" href="https://vdoto2.com/learn-more/training-definitions" target="_blank" rel="noopener noreferrer">查看训练定义 ↗</a></p>
+      </section></div></details>`;
+  }
+
+  function updateInterval(form) {
+    const input = new FormData(form);
+    const rawPace = input.get("pace").trim(), rawTime = input.get("fiveK").trim();
+    const pace = rawPace ? parseTime(rawPace) : null;
+    const time = rawTime ? parseTime(rawTime) : null;
+    const error = $("#interval-error");
+    if ((rawPace && (!pace || !/^\d{1,2}:\d{2}$/.test(rawPace) || pace < 100 || pace > 1200)) ||
+        (rawTime && (!time || time < 720 || time > 7200))) {
+      error.textContent = "请检查配速和 5 公里成绩，使用分:秒格式。";
+      error.hidden = false;
+      return;
+    }
+    intervalOverride = {threshold:pace,fiveK:time};
+    intervalOpen = true;
+    render();
   }
 
   function paceBlocks(item) {
@@ -430,19 +633,19 @@ const paceSport = (() => {
     if (!goal) return `<section class="card sport-card target-empty">
       ${header("设定跑步目标", '<button class="button primary" data-sport="goal-edit">设定目标</button>')}
       <p>选择比赛距离、日期和目标完赛时间。填入近期比赛或测验成绩，课表会给出热身、主训练、组间恢复和放松的配速。</p>
-      </section>${hero()}<div class="secondary-grid">${planCard(true)}${goalCard()}</div>`;
+      </section>${intervalPanel()}${hero()}<div class="secondary-grid">${planCard(true)}${goalCard()}</div>`;
     const key = String(selectedWeek ?? "current");
     const payload = plans.get(key);
     if (!payload?.week) {
       const problem = errors.get("week:"+key);
-      return `${raceTarget(goal)}<section class="card sport-card">${header("周期课表")}
+      return `${raceTarget(goal)}${intervalPanel()}<section class="card sport-card">${header("周期课表")}
         ${empty(problem || "正在载入周期课表…")}
         ${problem?'<button class="button" data-sport="retry-week">重试</button>':""}
       </section>`;
     }
     const week = payload.week;
     const offset = week.index;
-    return `${raceTarget(goal)}<section class="card sport-card">
+    return `${raceTarget(goal)}${intervalPanel()}<section class="card sport-card">
       <div class="card-heading"><div><h2>第 ${offset+1} 周 · ${week.phase}</h2><p class="subhead">${short(week.start)} 开始 · 计划跑量 ${week.plannedKm} 公里${week.phase==="比赛周"?"（赛前）":""}</p></div>
       <div class="week-controls">
         <button class="button" data-week="${offset-1}" ${offset===0?"disabled":""} aria-label="上一周">‹</button>
@@ -533,6 +736,10 @@ const paceSport = (() => {
   }
 
   function afterRender(page) {
+    if (page === "plan" && intervalScroll) {
+      intervalScroll = false;
+      requestAnimationFrame(() => $("#interval-panel")?.scrollIntoView({block:"start"}));
+    }
     if (page === "runs") {
       const id = currentId();
       if (!id && !history && !historyError) fetchHistory();
@@ -555,6 +762,14 @@ const paceSport = (() => {
     if (!target || !data) return;
     const item = target.dataset;
     if (item.sport === "goal-edit") return raceDialog();
+    if (item.sport === "threshold-edit") return thresholdDialog();
+    if (item.sport === "interval-jump") {
+      intervalOpen = true;
+      intervalScroll = true;
+      if (currentView() === "plan") render();
+      else location.hash = "plan";
+      return;
+    }
     if (item.sport === "goal-remove") {
       return openDialog("清除跑步目标？",
         '<p>清除后会恢复通用训练建议。</p><div class="form-actions"><button class="button danger" data-sport="goal-clear">确认清除</button><button class="button" data-action="close">取消</button></div><p class="form-error" id="form-error" role="alert" hidden></p>');
@@ -584,8 +799,21 @@ const paceSport = (() => {
     render();
   });
 
+  document.addEventListener("toggle", event => {
+    if (event.target.id === "interval-panel" && event.target.isConnected) intervalOpen = event.target.open;
+  }, true);
+
   document.addEventListener("submit", event => {
-    if (event.target.dataset.sportForm !== "race") return;
+    const form = event.target;
+    if (form.dataset.sportForm === "interval") {
+      event.preventDefault();
+      return updateInterval(form);
+    }
+    if (form.dataset.sportForm === "threshold") {
+      event.preventDefault();
+      return saveThreshold(form,event.submitter || form.querySelector("[type=submit]"));
+    }
+    if (form.dataset.sportForm !== "race") return;
     event.preventDefault();
     const values = new FormData(event.target);
     const finish = parseTime(values.get("finish"));
@@ -599,6 +827,6 @@ const paceSport = (() => {
       event.submitter || event.target.querySelector("[type=submit]"));
   });
 
-  return {beforeRender,afterRender,paint,recent,healthPage,planPage,isRun,activityHref,workoutDetail,
-    runs:()=>currentId()?runDetail(currentId()):listPage()};
+  return {beforeRender,afterRender,paint,recent,healthPage,planPage,trainingSection,isRun,activityHref,workoutDetail,
+    healthPeriod:()=>healthRange,runs:()=>currentId()?runDetail(currentId()):listPage()};
 })();

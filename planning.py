@@ -8,10 +8,10 @@ def back(today, count):
     return [today - timedelta(days=offset) for offset in range(count - 1, -1, -1)]
 
 
-def demo(today):
+def demo(today, count=28):
     days = {}
-    for offset, current in enumerate(back(today, 28)):
-        position = offset % 7
+    for offset, current in enumerate(back(today, count)):
+        position = (offset - count) % 7
         days[current.isoformat()] = {
             "sleepSeconds": [25200, 27900, 26400, 27600, 27000, 25800, 27360][position],
             "sleepScore": [78, 86, 81, 88, 84, 80, 86][position],
@@ -32,9 +32,10 @@ def demo(today):
               (34, 46, "轻松跑", "running"), (45, 68, "有氧跑", "running"),
               (30, 37, "恢复骑行", "cycling")]
     activities = []
-    for index, current in enumerate(back(today, 28)):
-        duration, load, name, kind = sample[index % 7]
-        if index % 7 == 2 and index < 21:
+    for index, current in enumerate(back(today, count)):
+        position = (index - count) % 7
+        duration, load, name, kind = sample[position]
+        if position == 2 and index < count - 7:
             continue
         day = current.isoformat()
         activities.append({"id": str(index), "date": day, "start": day + " 07:30:00", "name": name,
@@ -45,12 +46,12 @@ def demo(today):
     return days, list(reversed(activities))
 
 
-def trend(today, days, activities):
+def trend(today, days, activities, count=28):
     by_day = defaultdict(list)
     for activity in activities:
         by_day[activity["date"]].append(activity)
     result = []
-    for day in back(today, 28):
+    for day in back(today, count):
         key = day.isoformat()
         daily = by_day[key]
         loads = [item["load"] for item in daily if item["load"] is not None]

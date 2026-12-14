@@ -1,6 +1,6 @@
 import copy
 from collections import OrderedDict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
 import json
@@ -14,11 +14,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from cryptography.fernet import Fernet
 from flask import Flask, jsonify, render_template, request, session, url_for
 
-from garmin import GarminError, REGIONS, clear_token, fetch_snapshot, list_runs, run_detail, running
+from garmin import GarminError, REGIONS, clear_token, fetch_snapshot, fetch_trend_history, list_runs, number, run_detail, running
 from health_analysis import trends as health_trends
 from planning import demo, training_plan, trend
-from race_plan import apply_goal_to_overview, build_week, current_week, goal_inputs, goal_summary, week_meta
+from race_plan import apply_goal_to_overview, build_week, current_week, goal_inputs, goal_summary, iso, week_meta
 from run_analysis import demo_review, review
+from training_metrics import activity_readings, display_metrics
+from trend_history import PERIODS, archive_records, period_rows
 
 
 ROOT = Path(__file__).resolve().parent
@@ -54,13 +56,15 @@ CIPHER = Fernet(SECRET)
 STATE_FILE = STORE / "state.enc"
 DEFAULT_SETTINGS = {"auto": True, "time": "07:30", "timezone": "UTC", "goal": 150, "focus": "balanced"}
 STATE = {"settings": dict(DEFAULT_SETTINGS), "connection": None, "snapshot": None,
-         "lastAttempt": None, "lastSync": None, "syncError": None, "timezoneConfigured": False, "raceGoal": None}
+         "lastAttempt": None, "lastSync": None, "syncError": None, "timezoneConfigured": False,
+         "raceGoal": None, "manualThreshold": None, "trendHistory": None}
 if STATE_FILE.exists():
     STATE.update(json.loads(CIPHER.decrypt(STATE_FILE.read_bytes())))
     STATE["settings"] = {**DEFAULT_SETTINGS, **STATE["settings"]}
 
 LOCK = threading.RLock()
 JOB = {"busy": False}
+HISTORY_JOB = {"connection": None, "busy": False, "error": None, "attempt": None}
 RUN_REVIEWS = OrderedDict()
 app = Flask(__name__, static_folder="static")
 ASSET_VERSIONS = {
@@ -153,14 +157,21 @@ def execute_sync(candidate, candidate_zone, start):
             tz = candidate_zone or STATE["settings"]["timezone"]
             connection = candidate or STATE["connection"]
         today = local_now(tz).date()
-        days, activities = fetch_snapshot(connection["key"], connection["region"], today)
+        days, activities, zones = fetch_snapshot(connection["key"], connection["region"], today)
         with LOCK:
             settings = {**STATE["settings"], "timezone": tz} if candidate_zone else STATE["settings"]
-            commit(connection=connection, snapshot={"days": days, "activities": activities},
+            previous = (STATE["snapshot"] or {}) if STATE["connection"] == connection else {}
+            snapshot = {"days": days, "activities": activities,
+                        "start": (today - timedelta(days=27)).isoformat(), "end": today.isoformat(),
+                        "runningZones": previous.get("runningZones") if zones is None else zones,
+                        "trainingReadings": activity_readings(activities, previous.get("trainingReadings"))}
+            history = STATE["trendHistory"] if STATE["connection"] == connection else None
+            if history and date.fromisoformat(history["end"]) + timedelta(days=1) >= date.fromisoformat(snapshot["start"]):
+                history = archive_records(history, snapshot, today)
+            commit(connection=connection, snapshot=snapshot,
                    settings=settings, timezoneConfigured=STATE["timezoneConfigured"] or bool(candidate_zone),
-                   lastSync=utc_now().isoformat(), lastAttempt=start, syncError=None)
-            if candidate:
-                RUN_REVIEWS.clear()
+                   lastSync=utc_now().isoformat(), lastAttempt=start, syncError=None, trendHistory=history)
+            RUN_REVIEWS.clear()
     except GarminError as error:
         clear_token()
         with LOCK:
@@ -232,7 +243,7 @@ def dashboard():
 
 def dashboard_state():
     with LOCK:
-        state = copy.deepcopy(STATE)
+        state = copy.deepcopy({key: value for key, value in STATE.items() if key != "trendHistory"})
         busy = JOB["busy"]
     settings = state["settings"]
     connected = state["connection"] is not None
@@ -241,9 +252,9 @@ def dashboard_state():
     if browser_zone is not None:
         settings["timezone"] = browser_zone.key
     today = local_now(settings["timezone"]).date()
+    snapshot = state["snapshot"] if connected else None
     if connected:
-        snapshot = state["snapshot"] or {"days": {}, "activities": []}
-        days, activities = snapshot["days"], snapshot["activities"]
+        days, activities = (snapshot or {}).get("days", {}), (snapshot or {}).get("activities", [])
     else:
         days, activities = demo(today)
     calendar = trend(today, days, activities)
@@ -260,6 +271,7 @@ def dashboard_state():
         plan=plan, activities=activities[:20], followsBrowserZone=follows_browser_zone,
         raceGoal=goal_summary(race_goal) if race_goal else None,
         healthTrends={period: health_trends(calendar, period) for period in (7, 28)},
+        trainingMetrics=display_metrics(snapshot, activities, state["manualThreshold"], race_goal, not connected),
     )
 
 
@@ -271,6 +283,88 @@ def activity_snapshot():
     today = local_now(zone).date()
     activities = snapshot.get("activities", []) if connection else demo(today)[1]
     return connection, today, activities
+
+
+def snapshot_range(snapshot, today):
+    end = date.fromisoformat(snapshot.get("end", today.isoformat()))
+    return snapshot.get("start", (end - timedelta(days=27)).isoformat()), end.isoformat()
+
+
+def execute_history(connection, today):
+    first, last = today - timedelta(days=364), today - timedelta(days=28)
+    try:
+        def still_connected():
+            with LOCK:
+                return STATE["connection"] is connection
+
+        result = fetch_trend_history(connection, first, last, still_connected)
+        if result is None:
+            return
+        days, activities = result
+        history = {"start": first.isoformat(), "end": last.isoformat(), "days": days, "activities": activities}
+        with LOCK:
+            if STATE["connection"] is connection:
+                recent = STATE["snapshot"]
+                if recent:
+                    start, end = snapshot_range(recent, today)
+                    if date.fromisoformat(start) <= last + timedelta(days=1):
+                        history = archive_records(history, {**recent, "start": start, "end": end}, today)
+                commit(trendHistory=history)
+    except Exception as error:
+        app.logger.info("Garmin history sync incomplete (%s)", type(error).__name__)
+        with LOCK:
+            if HISTORY_JOB["connection"] is connection:
+                HISTORY_JOB["error"] = "Garmin 历史同步暂未完成。已同步的记录仍可查看。"
+    finally:
+        with LOCK:
+            if HISTORY_JOB["connection"] is connection:
+                HISTORY_JOB["busy"] = False
+
+
+@app.get("/api/trends")
+def training_trends():
+    period = request.args.get("period", 7, type=int)
+    if period not in PERIODS:
+        return fail("请选择有效的趋势时间范围。")
+    with LOCK:
+        connection = STATE["connection"]
+        zone = STATE["settings"]["timezone"]
+        if not connection and not STATE["timezoneConfigured"]:
+            browser_zone = parse_zone(session.get("browser_zone"))
+            if browser_zone:
+                zone = browser_zone.key
+        today = local_now(zone).date()
+        since = (today - timedelta(days=period-1)).isoformat()
+        history = STATE["trendHistory"] if connection else None
+        snapshot = STATE["snapshot"] if connection else None
+        if not connection:
+            ready, pending, error = True, False, None
+        else:
+            recent = snapshot_range(snapshot, today) if snapshot else None
+            ready = bool(recent and (recent[0] <= since or history and history["start"] <= since
+                                     and date.fromisoformat(history["end"]) + timedelta(days=1) >= date.fromisoformat(recent[0])))
+            job_matches = HISTORY_JOB["connection"] is connection
+            failed = job_matches and HISTORY_JOB["error"]
+            retry = not failed or utc_now() - HISTORY_JOB["attempt"] >= timedelta(minutes=3)
+            if not ready and not JOB["busy"] and not (job_matches and HISTORY_JOB["busy"]) and retry:
+                HISTORY_JOB.update(connection=connection, busy=True, error=None, attempt=utc_now())
+                threading.Thread(target=execute_history, args=(connection, today), daemon=True).start()
+                job_matches = True
+            pending = not ready and (JOB["busy"] or job_matches and HISTORY_JOB["busy"])
+            error = HISTORY_JOB["error"] if not ready and job_matches else None
+    if connection:
+        coverage = [(history["start"], history["end"])] if history else []
+        if recent:
+            coverage.append(recent)
+        days = {**(history or {}).get("days", {}), **(snapshot or {}).get("days", {})}
+        activities = {a["id"]: a for source in (history, snapshot) for a in (source or {}).get("activities", [])}
+        records = list(activities.values())
+    else:
+        coverage = [(since, today.isoformat())]
+        days, records = demo(today, period)
+    points, analysis, grouping = period_rows(today, days, records, period, coverage)
+    return jsonify(rows=points, analysis=analysis, grouping=grouping, pending=pending, error=error, ready=ready,
+                   fromDate=since, toDate=today.isoformat())
 
 
 @app.get("/api/runs")
@@ -337,6 +431,31 @@ def save_race_goal():
         return fail(str(error))
     with LOCK:
         commit(raceGoal=goal)
+    return jsonify(ok=True)
+
+
+@app.post("/api/threshold-reference")
+def save_threshold_reference():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return fail("阈值资料格式不正确。")
+    pace, heart = payload.get("thresholdPace"), payload.get("thresholdHR")
+    if pace is not None and (type(pace) is not int or number(pace, 100, 1200) is None):
+        return fail("阈值配速请输入有效的每公里时间。")
+    if heart is not None and (type(heart) is not int or number(heart, 60, 240) is None):
+        return fail("阈值心率请输入 60 至 240 bpm 的整数。")
+    reference = None
+    if pace is not None or heart is not None:
+        measured = iso(payload.get("date"))
+        browser_zone = parse_zone(session.get("browser_zone"))
+        with LOCK:
+            timezone_name = (browser_zone.key if browser_zone and not STATE["timezoneConfigured"]
+                             else STATE["settings"]["timezone"])
+        if not measured or measured > local_now(timezone_name).date():
+            return fail("请选择今天或更早的测试日期。")
+        reference = {"thresholdPace": pace, "thresholdHR": heart, "date": measured.isoformat()}
+    with LOCK:
+        commit(manualThreshold=reference)
     return jsonify(ok=True)
 
 
@@ -411,7 +530,7 @@ def disconnect():
     with LOCK:
         if JOB["busy"]:
             return fail("同步结束后即可断开连接。", 409)
-        commit(connection=None, snapshot=None, lastSync=None, lastAttempt=None, syncError=None)
+        commit(connection=None, snapshot=None, lastSync=None, lastAttempt=None, syncError=None, trendHistory=None)
         RUN_REVIEWS.clear()
     clear_token()
     return jsonify(ok=True)

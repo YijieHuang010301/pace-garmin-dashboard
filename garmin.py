@@ -15,6 +15,7 @@ REGIONS = {
 }
 TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
 RUNS_PATH = "/activitylist-service/activities/search/activities"
+HEART_ZONES_PATH = "/biometric-service/heartRateZones/v2"
 _token_lock = Lock()
 _token_cache = {}
 
@@ -95,12 +96,19 @@ def running(type_key):
     return isinstance(type_key, str) and ("running" in type_key or type_key in {"track_run", "ultra_run", "run"})
 
 
+def threshold_pace(speed_mps):
+    speed = number(speed_mps, 1, 10)
+    return round(1000 / speed) if speed is not None else None
+
+
 def activity_record(row):
     start = row.get("startTimeLocal")
     day = iso_day(start)
     identifier = row.get("activityId")
     if not day or not isinstance(identifier, (str, int)):
         return None
+    # Garmin's activity search exposes this speed in cm/ms, unlike the detail API's m/s.
+    threshold_speed = number(row.get("getlactateThresholdSpeed"), .1, 1)
     return {
         "id": str(identifier), "date": day, "start": start,
         "name": str(row.get("activityName") or "Garmin 活动")[:120],
@@ -110,6 +118,9 @@ def activity_record(row):
         "avgHR": number(row.get("averageHR"), 30, 250),
         "cadence": number(row.get("averageRunningCadenceInStepsPerMinute"), 1, 260),
         "best5k": number(row.get("fastestSplit_5000"), 720, 7200),
+        "thresholdPace": threshold_pace(threshold_speed * 10) if threshold_speed is not None else None,
+        "thresholdHR": number(row.get("lactateThresholdBpm"), 60, 240),
+        "vo2max": number(row.get("vO2MaxValue"), 10, 100),
     }
 
 
@@ -160,10 +171,13 @@ def normalize(sleep, hrv, wellness, activities):
 def fetch_snapshot(api_key, region, today):
     host = REGIONS[region]
     token = access_token(api_key, region)
-    start = (today - timedelta(days=27)).isoformat()
-    end = today.isoformat()
+    return fetch_window(host, token, today - timedelta(days=27), today, include_zones=True)
+
+
+def fetch_window(host, token, first, last, include_zones=False):
+    start, end = first.isoformat(), last.isoformat()
     date_params = {"startDate": start, "endDate": end}
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         health_requests = {
             "sleep": ("/sleep-service/sleep/dailySleepSummariesByDate", date_params),
             "hrv": (f"/hrv-service/hrv/daily/{start}/{end}", None),
@@ -174,6 +188,7 @@ def fetch_snapshot(api_key, region, today):
             return request_json("GET", host + path, "Bearer " + token, params, optional)
 
         health = {name: executor.submit(get, *args) for name, args in health_requests.items()}
+        zones = executor.submit(fetch_heart_zones, host, token) if include_zones else None
         activities = []
         while True:
             page = get(RUNS_PATH, {
@@ -186,7 +201,25 @@ def fetch_snapshot(api_key, region, today):
                 break
             if len(activities) >= 990:
                 raise GarminError("近期活动数量超过单次同步范围。")
-        return normalize(*(health[name].result() for name in health_requests), activities)
+        days, records = normalize(*(health[name].result() for name in health_requests), activities)
+        return days, records, zones.result() if zones else None
+
+
+def fetch_trend_history(connection, start, end, still_connected):
+    """Read historical metrics in ranges that the Garmin sleep endpoint accepts."""
+    region = connection["region"]
+    host, token = REGIONS[region], access_token(connection["key"], region)
+    days, activities = {}, []
+    right = end
+    while right >= start:
+        if not still_connected():
+            return None
+        left = max(start, right - timedelta(days=27))
+        chunk_days, chunk_activities, _ = fetch_window(host, token, left, right)
+        days.update(chunk_days)
+        activities.extend(chunk_activities)
+        right = left - timedelta(days=1)
+    return days, activities
 
 
 def list_runs(connection, offset, limit):
@@ -217,6 +250,14 @@ def download_original(host, token, identifier):
         return None
 
 
+def fetch_heart_zones(host, token):
+    try:
+        payload = request_json("GET", host + HEART_ZONES_PATH, "Bearer " + token, optional=True)
+    except GarminError:
+        return None
+    return rows(payload) if isinstance(payload, list) else None
+
+
 def run_detail(connection, identifier):
     region = connection["region"]
     host, token = REGIONS[region], access_token(connection["key"], region)
@@ -224,11 +265,5 @@ def run_detail(connection, identifier):
         activity = executor.submit(request_json, "GET", f"{host}/activity-service/activity/{identifier}",
                                    "Bearer " + token, optional=True)
         original = executor.submit(download_original, host, token, identifier)
-        zones = executor.submit(request_json, "GET", host + "/biometric-service/heartRateZones/v2", "Bearer " + token,
-                                optional=True)
-        activity_data = activity.result()
-        try:
-            zone_data = zones.result()
-        except GarminError:
-            zone_data = []
-        return activity_data, original.result(), zone_data
+        zones = executor.submit(fetch_heart_zones, host, token)
+        return activity.result(), original.result(), zones.result()
