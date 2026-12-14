@@ -1,0 +1,14 @@
+{
+  "name": "Pace · 个人训练看板",
+  "short_name": "Pace",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f7fa",
+  "theme_color": "#f7f7fa",
+  "icons": [
+    {"src": "/static/pace-icon.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/static/pace-icon-large.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}
