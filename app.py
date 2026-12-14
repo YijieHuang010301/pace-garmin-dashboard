@@ -1,5 +1,6 @@
 import copy
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import hmac
 import json
 import os
@@ -10,7 +11,7 @@ import threading
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.fernet import Fernet
-from flask import Flask, abort, jsonify, request, session
+from flask import Flask, jsonify, render_template, request, session, url_for
 
 from garmin import GarminError, REGIONS, fetch_snapshot
 from planning import demo, training_plan, trend
@@ -57,6 +58,10 @@ if STATE_FILE.exists():
 LOCK = threading.RLock()
 JOB = {"busy": False}
 app = Flask(__name__, static_folder="static")
+ASSET_VERSIONS = {
+    name: sha256((ROOT / "static" / name).read_bytes()).hexdigest()[:12]
+    for name in ("app.js", "style.css", "hero.webp")
+}
 app.config.update(
     SECRET_KEY=SECRET,
     SESSION_COOKIE_NAME="pace_session",
@@ -101,8 +106,14 @@ def security(response):
         "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; "
         "form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
     )
-    if request.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store"
+    if request.endpoint == "home" or request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    elif request.endpoint == "static" and response.status_code in (200, 304):
+        version = ASSET_VERSIONS.get(request.view_args["filename"])
+        if version and request.args.get("v") == version:
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "private, max-age=3600"
     return response
 
 
@@ -199,18 +210,27 @@ def auto_loop():
 
 @app.get("/")
 def home():
-    return app.send_static_file("index.html")
+    assets = {name: url_for("static", filename=name, v=version) for name, version in ASSET_VERSIONS.items()}
+    return render_template("index.html", bootstrap=dashboard_state(), assets=assets)
 
 
 @app.get("/api/dashboard")
 def dashboard():
+    browser_zone = parse_zone(request.args.get("tz"))
+    if browser_zone is not None and session.get("browser_zone") != browser_zone.key:
+        session["browser_zone"] = browser_zone.key
+    return jsonify(dashboard_state())
+
+
+def dashboard_state():
     with LOCK:
         state = copy.deepcopy(STATE)
         busy = JOB["busy"]
     settings = state["settings"]
     connected = state["connection"] is not None
-    browser_zone = parse_zone(request.args.get("tz"))
-    if not connected and not state["timezoneConfigured"] and browser_zone is not None:
+    follows_browser_zone = not connected and not state["timezoneConfigured"]
+    browser_zone = parse_zone(session.get("browser_zone")) if follows_browser_zone else None
+    if browser_zone is not None:
         settings["timezone"] = browser_zone.key
     today = local_now(settings["timezone"]).date()
     if connected:
@@ -223,11 +243,11 @@ def dashboard():
     plan = training_plan(today, latest, calendar, activities, settings["goal"], settings["focus"])
     if "csrf" not in session:
         session["csrf"] = secrets.token_urlsafe(32)
-    return jsonify(
+    return dict(
         csrf=session["csrf"], date=today.isoformat(), connected=connected, busy=busy,
         region=state["connection"]["region"] if connected else None, error=state["syncError"],
         lastSync=state["lastSync"], settings=settings, health=latest, timeline=calendar,
-        plan=plan, activities=activities[:20],
+        plan=plan, activities=activities[:20], followsBrowserZone=follows_browser_zone,
     )
 
 

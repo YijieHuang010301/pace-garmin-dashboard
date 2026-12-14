@@ -10,9 +10,10 @@
 <link rel="icon" href="/static/pace-icon.png">
 <link rel="apple-touch-icon" href="/static/pace-icon.png">
 <link rel="manifest" href="/static/manifest.webmanifest">
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="{{ assets['style.css'] }}">
+<link rel="preload" as="image" href="{{ assets['hero.webp'] }}" fetchpriority="low">
 <title>Pace · 个人训练看板</title>
-<script src="/static/app.js" defer></script>
+<script src="{{ assets['app.js'] }}" defer></script>
 </head>
 <body>
 <a class="skip" href="#content">跳至内容</a>
@@ -51,7 +52,7 @@
       </div>
     </header>
     <div id="app-notice" class="app-notice" hidden></div>
-    <div id="view" aria-live="off"><div class="initial-loading">正在加载看板…</div></div>
+    <div id="view" aria-live="off" style="--pace-hero: url('{{ assets['hero.webp'] }}')"><div class="initial-loading">正在加载看板…</div></div>
   </div>
 </main>
 <nav class="mobile-nav" aria-label="移动端导航">
@@ -62,5 +63,6 @@
 </nav>
 <dialog id="modal" aria-labelledby="modal-title"><div id="modal-content"></div></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
+<script id="pace-bootstrap" type="application/json">{{ bootstrap | tojson }}</script>
 </body>
 </html>

@@ -91,7 +91,8 @@ async function refresh(force = false) {
   const request = ++refreshIndex;
   const next = await api(`/api/dashboard?tz=${encodeURIComponent(browserZone)}`);
   if (request !== refreshIndex) return data;
-  const changed = !data || ["date","connected","busy","lastSync","error"].some(key => data[key] !== next[key]);
+  const changed = !data || data.settings.timezone !== next.settings.timezone ||
+    ["date","connected","busy","lastSync","error"].some(key => data[key] !== next[key]);
   data = next;
   if (force || changed) render();
   scheduleRefresh();
@@ -512,7 +513,8 @@ document.addEventListener("submit", event => {
   const submit = event.submitter || form.querySelector('[type="submit"]');
   const values = new FormData(form);
   if (form.dataset.form === "connect") {
-    runAction("connect", {key: values.get("key"), region: values.get("region"), timezone: data.settings.timezone}, submit);
+    const timezone = data.followsBrowserZone ? browserZone : data.settings.timezone;
+    runAction("connect", {key: values.get("key"), region: values.get("region"), timezone}, submit);
   } else {
     runAction("settings", {
       focus:values.get("focus"), goal:Number(values.get("goal")), auto:values.has("auto"),
@@ -531,7 +533,29 @@ window.addEventListener("resize", () => { if (data) paintSparks(); });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh().catch(scheduleRefresh);
 });
-refresh().catch(error => {
-  view.innerHTML = `<p class="initial-loading">${escapeHtml(error.message)}</p>`;
-  scheduleRefresh();
-});
+function startDashboard() {
+  const bootstrap = $("#pace-bootstrap");
+  if (bootstrap) {
+    try {
+      data = JSON.parse(bootstrap.textContent);
+    } catch (error) {
+      console.warn("Could not read dashboard bootstrap", error.name);
+    }
+    bootstrap.remove();
+  }
+  if (data) {
+    render();
+    if (data.followsBrowserZone && data.settings.timezone !== browserZone) {
+      refresh().catch(scheduleRefresh);
+    } else {
+      scheduleRefresh();
+    }
+    return;
+  }
+  refresh().catch(error => {
+    view.innerHTML = `<p class="initial-loading">${escapeHtml(error.message)}</p>`;
+    scheduleRefresh();
+  });
+}
+
+startDashboard();

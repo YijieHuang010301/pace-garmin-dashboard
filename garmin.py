@@ -18,14 +18,15 @@ class GarminError(RuntimeError):
 
 
 def request_json(method, url, authorization, params=None, optional=False, raw=False):
+    accept = "*/*" if raw else "application/json"
     try:
         response = requests.request(
-            method, url, headers={"Authorization": authorization, "Accept": "application/json"},
+            method, url, headers={"Authorization": authorization, "Accept": accept},
             params=params, timeout=(6, 20), allow_redirects=False,
         )
     except requests.RequestException:
         raise GarminError("暂时无法连接 Garmin，请稍后重试。") from None
-    if response.status_code in (401, 403) or (raw and response.status_code == 400):
+    if response.status_code in (401, 403) or (raw and response.status_code in (400, 404)):
         raise GarminError("Garmin 密钥无效、已过期或账户地区不匹配。请检查后重新连接。")
     if response.status_code == 429:
         raise GarminError("Garmin 暂时限制了请求次数，请稍后重试。")

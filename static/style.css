@@ -68,7 +68,7 @@ h1 { font-size: 34px; line-height: 1.24; font-weight: 760; letter-spacing: -.065
 .sync-button [data-icon] { color: var(--accent); }
 .sync-button.busy svg { animation: spin 1.4s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.hero { position: relative; min-height: 228px; padding: 26px 29px 24px; border-radius: 23px; overflow: hidden; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; color: #fff; isolation: isolate; background: #201b3b url("/static/hero.webp") center 65% / cover no-repeat; box-shadow: 0 6px 20px #30244e16; }
+.hero { position: relative; min-height: 228px; padding: 26px 29px 24px; border-radius: 23px; overflow: hidden; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; color: #fff; isolation: isolate; background: #201b3b var(--pace-hero) center 65% / cover no-repeat; box-shadow: 0 6px 20px #30244e16; }
 .hero::before { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(90deg,#1b1739a0 0%,#1b173955 44%,transparent 73%); }
 .hero .kicker { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 20px; color: #f2edff; background: #cbbaff26; border: 1px solid #e8ddff24; font-size: 11px; font-weight: 600; }
 .hero .kicker svg { width: 14px; height: 14px; color: #daceff; }
