@@ -1,7 +1,10 @@
 """Read-only adapter for the official Garmin Connect Personal API."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from hashlib import sha256
 import math
+from threading import Lock
+from time import monotonic
 
 import requests
 
@@ -11,6 +14,9 @@ REGIONS = {
     "china": "https://personal.connectapi.garmin.cn",
 }
 TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
+RUNS_PATH = "/activitylist-service/activities/search/activities"
+_token_lock = Lock()
+_token_cache = {}
 
 
 class GarminError(RuntimeError):
@@ -46,6 +52,23 @@ def request_json(method, url, authorization, params=None, optional=False, raw=Fa
         raise GarminError("Garmin 返回的数据格式异常，请稍后重试。") from None
 
 
+def access_token(api_key, region):
+    identity = (region, sha256(api_key.encode()).digest())
+    with _token_lock:
+        cached = _token_cache.get(identity)
+        if cached and cached[0] > monotonic():
+            return cached[1]
+        token = request_json("POST", REGIONS[region] + TOKEN_PATH, "ApiKey " + api_key, raw=True)
+        _token_cache.clear()
+        _token_cache[identity] = (monotonic() + 600, token)
+        return token
+
+
+def clear_token():
+    with _token_lock:
+        _token_cache.clear()
+
+
 def number(value, minimum=0, maximum=math.inf):
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if math.isfinite(value) and minimum <= value <= maximum:
@@ -68,6 +91,28 @@ def iso_day(value):
         return None
 
 
+def running(type_key):
+    return isinstance(type_key, str) and ("running" in type_key or type_key in {"track_run", "ultra_run", "run"})
+
+
+def activity_record(row):
+    start = row.get("startTimeLocal")
+    day = iso_day(start)
+    identifier = row.get("activityId")
+    if not day or not isinstance(identifier, (str, int)):
+        return None
+    return {
+        "id": str(identifier), "date": day, "start": start,
+        "name": str(row.get("activityName") or "Garmin 活动")[:120],
+        "type": str((row.get("activityType") or {}).get("typeKey") or ""),
+        "seconds": number(row.get("duration")), "meters": number(row.get("distance")),
+        "load": number(row.get("activityTrainingLoad")), "effect": number(row.get("aerobicTrainingEffect"), 0, 5),
+        "avgHR": number(row.get("averageHR"), 30, 250),
+        "cadence": number(row.get("averageRunningCadenceInStepsPerMinute"), 1, 260),
+        "best5k": number(row.get("fastestSplit_5000"), 720, 7200),
+    }
+
+
 def normalize(sleep, hrv, wellness, activities):
     days = {}
     for row in rows(sleep):
@@ -77,6 +122,14 @@ def normalize(sleep, hrv, wellness, activities):
             item["sleepSeconds"] = number(row.get("sleepTimeSeconds"), 1, 86400)
             scores = row.get("sleepScores") or {}
             item["sleepScore"] = number((scores.get("overall") or {}).get("value"), 0, 100)
+            for key, field in {"deep": "deepSleepSeconds", "light": "lightSleepSeconds",
+                               "rem": "remSleepSeconds", "awake": "awakeSleepSeconds"}.items():
+                item[key] = number(row.get(field), 0, 86400) if item["sleepSeconds"] else None
+            if row.get("deviceRemCapable") is False:
+                item["rem"] = None
+            item["nightHR"] = number(row.get("avgHeartRate"), 25, 250)
+            item["nightBreath"] = number(row.get("averageRespirationValue"), 1, 80)
+            item["nightSpO2"] = number(row.get("averageSpO2Value"), 1, 100)
     for row in rows(hrv, "hrvSummaries"):
         day = iso_day(row.get("calendarDate"))
         if day:
@@ -94,28 +147,19 @@ def normalize(sleep, hrv, wellness, activities):
             if item["battery"] is None:
                 item["battery"] = number(battery.get("endOfDayValue"), 0, 100)
             item["restingHR"] = number(heart.get("restingValue"), 1)
+            item["stress"] = number((row.get("stress") or {}).get("avgLevel"), 0, 100)
+            item["steps"] = number((row.get("movement") or {}).get("steps"))
     records = {}
     for row in rows(activities):
-        start = row.get("startTimeLocal")
-        day = iso_day(start)
-        identifier = row.get("activityId")
-        if not day or not isinstance(identifier, (str, int)):
-            continue
-        records[str(identifier)] = {
-            "id": str(identifier), "date": day, "start": start,
-            "name": str(row.get("activityName") or "Garmin 活动")[:120],
-            "type": str((row.get("activityType") or {}).get("typeKey") or ""),
-            "seconds": number(row.get("duration")),
-            "meters": number(row.get("distance")),
-            "load": number(row.get("activityTrainingLoad")),
-            "effect": number(row.get("aerobicTrainingEffect"), 0, 5),
-        }
+        activity = activity_record(row)
+        if activity:
+            records[activity["id"]] = activity
     return days, sorted(records.values(), key=lambda activity: activity["start"], reverse=True)
 
 
 def fetch_snapshot(api_key, region, today):
     host = REGIONS[region]
-    token = request_json("POST", host + TOKEN_PATH, "ApiKey " + api_key, raw=True)
+    token = access_token(api_key, region)
     start = (today - timedelta(days=27)).isoformat()
     end = today.isoformat()
     date_params = {"startDate": start, "endDate": end}
@@ -132,7 +176,7 @@ def fetch_snapshot(api_key, region, today):
         health = {name: executor.submit(get, *args) for name, args in health_requests.items()}
         activities = []
         while True:
-            page = get("/activitylist-service/activities/search/activities", {
+            page = get(RUNS_PATH, {
                 **date_params, "start": len(activities), "limit": 99, "excludeChildren": "true",
             }, optional=False)
             if not isinstance(page, list):
@@ -143,3 +187,48 @@ def fetch_snapshot(api_key, region, today):
             if len(activities) >= 990:
                 raise GarminError("近期活动数量超过单次同步范围。")
         return normalize(*(health[name].result() for name in health_requests), activities)
+
+
+def list_runs(connection, offset, limit):
+    region = connection["region"]
+    token = access_token(connection["key"], region)
+    data = request_json("GET", REGIONS[region] + RUNS_PATH, "Bearer " + token,
+                        {"activityType": "running", "start": offset, "limit": limit})
+    if not isinstance(data, list):
+        raise GarminError("Garmin 返回的活动列表格式异常。")
+    return [activity for item in rows(data) if (activity := activity_record(item))], len(data) == limit
+
+
+def download_original(host, token, identifier):
+    max_size = 18 * 1024 * 1024
+    try:
+        with requests.get(f"{host}/download-service/files/activity/{identifier}",
+                          headers={"Authorization": "Bearer " + token, "Accept": "*/*"},
+                          timeout=(6, 22), allow_redirects=False, stream=True) as response:
+            if response.status_code != 200:
+                return None
+            content = bytearray()
+            for chunk in response.iter_content(65536):
+                content.extend(chunk)
+                if len(content) > max_size:
+                    return None
+            return content
+    except requests.RequestException:
+        return None
+
+
+def run_detail(connection, identifier):
+    region = connection["region"]
+    host, token = REGIONS[region], access_token(connection["key"], region)
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        activity = executor.submit(request_json, "GET", f"{host}/activity-service/activity/{identifier}",
+                                   "Bearer " + token, optional=True)
+        original = executor.submit(download_original, host, token, identifier)
+        zones = executor.submit(request_json, "GET", host + "/biometric-service/heartRateZones/v2", "Bearer " + token,
+                                optional=True)
+        activity_data = activity.result()
+        try:
+            zone_data = zones.result()
+        except GarminError:
+            zone_data = []
+        return activity_data, original.result(), zone_data

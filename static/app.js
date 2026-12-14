@@ -22,7 +22,7 @@ const shapes = {
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
 };
-const views = {overview: "今日概览", trends: "训练趋势", plan: "训练计划"};
+const views = {overview: "今日概览", runs: "跑步记录", trends: "训练趋势", health: "身体趋势", plan: "训练计划"};
 const hrvStatus = {BALANCED: "处于个人基线", UNBALANCED: "偏离个人基线", LOW: "低于个人基线", POOR: "水平偏低"};
 const sports = {balanced: "通用体能", running: "跑步", cycling: "骑行"};
 const zones = {
@@ -57,7 +57,10 @@ const dayFmt = new Intl.DateTimeFormat("zh-CN", {month: "numeric", day: "numeric
 const weekFmt = new Intl.DateTimeFormat("zh-CN", {weekday: "long", timeZone: "UTC"});
 const short = day => dayFmt.format(dateObj(day));
 const weekday = day => weekFmt.format(dateObj(day));
-const currentView = () => Object.hasOwn(views, location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+const currentView = () => {
+  const section = location.hash.slice(1).split("/", 1)[0];
+  return Object.hasOwn(views, section) ? section : "overview";
+};
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
 })[char]);
@@ -125,6 +128,7 @@ function showToast(message) {
 
 function render() {
   const active = currentView();
+  paceSport.beforeRender();
   $("#page-title").textContent = views[active];
   $("#display-date").textContent = `${short(data.date)} · ${weekday(data.date)}`;
   $("#source-label").textContent = data.connected ? "Garmin 数据" : "示例数据";
@@ -145,12 +149,15 @@ function render() {
     else link.removeAttribute("aria-current");
   });
   const shown = {
-    overview: () => `${hero()}${healthCards()}<div class="dashboard-grid">${chart()}${planCard()}</div>`,
+    overview: () => `${hero()}${healthCards()}<div class="dashboard-grid">${chart()}${planCard()}</div>${paceSport.recent()}`,
+    runs: paceSport.runs,
     trends: () => `${chart(true)}<div class="secondary-grid">${activityCard()}${goalCard()}</div>${healthCards(true)}`,
-    plan: () => `${hero()}<div class="secondary-grid">${planCard(true)}${goalCard()}</div>`,
+    health: paceSport.healthPage,
+    plan: paceSport.planPage,
   };
   view.innerHTML = shown[active]();
   paintSparks();
+  paceSport.afterRender(active);
 }
 
 function hero() {
@@ -183,7 +190,8 @@ function healthCards(secondary = false) {
   ];
   return `<section class="health-section ${secondary ? "secondary" : ""}" aria-labelledby="health-title">
     <div class="section-heading"><h2 id="health-title">身体状态</h2>
-      <button class="link-button" data-action="info">${icon("info")}指标说明</button></div>
+      <div class="sport-links"><button class="link-button" data-action="info">${icon("info")}指标说明</button>
+      <a class="link-button" href="#health">身体趋势 ${icon("right")}</a></div></div>
     <div class="metrics">${cards.map(([tone, glyph, title, value, note, graphic]) => `
       <article class="card metric ${tone}"><h3 class="metric-label"><span class="metric-icon">${svg(glyph)}</span>${title}</h3>
         <p class="metric-reading">${value}</p><p class="metric-foot">${escapeHtml(note)}</p>
@@ -293,7 +301,7 @@ function planCard(full = false) {
       `<button class="plan-row" data-day="${i}">${planIcon(item.kind)}
       <span><span class="plan-name">${escapeHtml(item.name)}</span><span class="plan-date">
         ${i===0?"今天":i===1?"明天":weekday(item.date)} · ${full?short(item.date):escapeHtml(item.tag)}</span></span>
-      <span class="plan-duration">${item.minutes} 分钟</span>${icon("right")}</button>`).join("")}</div>
+      <span class="plan-duration">${item.minutes ? `${item.minutes} 分钟` : "休息"}</span>${icon("right")}</button>`).join("")}</div>
     </section>`;
 }
 
@@ -311,11 +319,14 @@ function goalCard() {
 
 function activityCard() {
   return `<section class="card activity-card"><div class="card-heading"><h2>最近活动</h2></div>
-    ${data.activities.length ? data.activities.slice(0,7).map(item => `<div class="activity-row">
+    ${data.activities.length ? data.activities.slice(0,7).map(item => {
+      const href = paceSport.activityHref(item);
+      return `<${href ? `a class="activity-row" href="${href}"` : 'div class="activity-row"'}>
       <div><span class="plan-name">${escapeHtml(item.name)}</span><span class="plan-date">${short(item.date)}</span></div>
       <span class="plan-duration">${has(item.seconds) ? Math.round(item.seconds/60) + " 分钟" : "—"}
       ${has(item.meters) && item.meters > 0 ? " · " + (item.meters/1000).toFixed(1) + " 公里" : ""}</span>
-    </div>`).join("") : '<p class="empty-state">过去 28 天还没有同步到活动。</p>'}</section>`;
+    </${href ? "a" : "div"}>`;
+    }).join("") : '<p class="empty-state">过去 28 天还没有同步到活动。</p>'}</section>`;
 }
 
 function openDialog(title, content) {
@@ -387,7 +398,8 @@ function settingsDialog() {
     </div>
     <p class="small-print">服务运行期间会按时同步，手机可以关闭页面。时区也用于划分每日数据。</p>
     <p class="form-error" id="form-error" role="alert" hidden></p>
-    <div class="form-actions"><button class="button primary" type="submit">保存设置</button></div>
+    <div class="form-actions"><button class="button primary" type="submit">保存设置</button>
+      <button type="button" class="button" data-action="connection">Garmin 连接</button></div>
   </form>`);
 }
 
@@ -407,6 +419,7 @@ function metricDialog() {
 function planDialog(index) {
   const item = data.plan[index];
   if (!item) return;
+  if (item.workoutType) return paceSport.workoutDetail(item);
   openDialog(escapeHtml(item.name), `<p>${short(item.date)} · ${weekday(item.date)} · ${item.minutes} 分钟</p>
     <p>${escapeHtml(item.detail)}</p>${index ? '<p class="small-print">计划会随之后的恢复和训练记录调整。</p>' : ""}`);
 }
@@ -529,7 +542,7 @@ window.addEventListener("hashchange", () => {
   render();
   window.scrollTo(0,0);
 });
-window.addEventListener("resize", () => { if (data) paintSparks(); });
+window.addEventListener("resize", () => { if (data) { paintSparks(); paceSport.paint(); } });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh().catch(scheduleRefresh);
 });

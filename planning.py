@@ -19,6 +19,13 @@ def demo(today):
             "hrvWeekly": 54, "hrvStatus": "BALANCED",
             "battery": [64, 70, 68, 82, 77, 71, 78][position],
             "restingHR": [52, 51, 53, 51, 51, 52, 51][position],
+            "deep": [5000, 4850, 5300, 5800, 5300, 4920, 5520][position],
+            "rem": [6100, 6400, 5200, 6500, 6000, 5800, 6140][position],
+            "light": [14100, 16650, 15900, 15300, 15700, 15080, 15700][position],
+            "awake": [1400, 900, 1500, 950, 1200, 1280, 1100][position],
+            "stress": [30, 24, 26, 28, 23, 26, 25][position],
+            "nightHR": [52, 53, 54, 51, 53, 52, 51][position],
+            "nightBreath": 13.8 + .2 * position, "nightSpO2": 96 + position % 3,
         }
     sample = [(28, 41, "轻松跑", "running"), (42, 64, "有氧骑行", "cycling"),
               (24, 28, "力量与核心", "strength_training"), (50, 76, "耐力跑", "running"),
@@ -32,7 +39,9 @@ def demo(today):
         day = current.isoformat()
         activities.append({"id": str(index), "date": day, "start": day + " 07:30:00", "name": name,
                            "type": kind, "seconds": duration * 60, "load": load,
-                           "meters": 6000 if kind == "running" else None, "effect": 2.5})
+                           "meters": round(duration * 1000 / 5.1) if kind == "running" else None, "effect": 2.5,
+                           "avgHR": 146 if kind == "running" else None, "cadence": 174 if kind == "running" else None,
+                           "best5k": 1380 if duration >= 34 and kind == "running" else None})
     return days, list(reversed(activities))
 
 

@@ -1,4 +1,5 @@
 import copy
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
@@ -13,8 +14,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from cryptography.fernet import Fernet
 from flask import Flask, jsonify, render_template, request, session, url_for
 
-from garmin import GarminError, REGIONS, fetch_snapshot
+from garmin import GarminError, REGIONS, clear_token, fetch_snapshot, list_runs, run_detail, running
+from health_analysis import trends as health_trends
 from planning import demo, training_plan, trend
+from race_plan import apply_goal_to_overview, build_week, current_week, goal_inputs, goal_summary, week_meta
+from run_analysis import demo_review, review
 
 
 ROOT = Path(__file__).resolve().parent
@@ -50,17 +54,18 @@ CIPHER = Fernet(SECRET)
 STATE_FILE = STORE / "state.enc"
 DEFAULT_SETTINGS = {"auto": True, "time": "07:30", "timezone": "UTC", "goal": 150, "focus": "balanced"}
 STATE = {"settings": dict(DEFAULT_SETTINGS), "connection": None, "snapshot": None,
-         "lastAttempt": None, "lastSync": None, "syncError": None, "timezoneConfigured": False}
+         "lastAttempt": None, "lastSync": None, "syncError": None, "timezoneConfigured": False, "raceGoal": None}
 if STATE_FILE.exists():
     STATE.update(json.loads(CIPHER.decrypt(STATE_FILE.read_bytes())))
     STATE["settings"] = {**DEFAULT_SETTINGS, **STATE["settings"]}
 
 LOCK = threading.RLock()
 JOB = {"busy": False}
+RUN_REVIEWS = OrderedDict()
 app = Flask(__name__, static_folder="static")
 ASSET_VERSIONS = {
     name: sha256((ROOT / "static" / name).read_bytes()).hexdigest()[:12]
-    for name in ("app.js", "style.css", "hero.webp")
+    for name in ("app.js", "sport.js", "style.css", "hero.webp")
 }
 app.config.update(
     SECRET_KEY=SECRET,
@@ -154,7 +159,10 @@ def execute_sync(candidate, candidate_zone, start):
             commit(connection=connection, snapshot={"days": days, "activities": activities},
                    settings=settings, timezoneConfigured=STATE["timezoneConfigured"] or bool(candidate_zone),
                    lastSync=utc_now().isoformat(), lastAttempt=start, syncError=None)
+            if candidate:
+                RUN_REVIEWS.clear()
     except GarminError as error:
+        clear_token()
         with LOCK:
             commit(lastAttempt=start, syncError=str(error))
     except Exception as error:
@@ -241,6 +249,8 @@ def dashboard_state():
     calendar = trend(today, days, activities)
     latest = days.get(today.isoformat(), {})
     plan = training_plan(today, latest, calendar, activities, settings["goal"], settings["focus"])
+    race_goal = state.get("raceGoal")
+    plan = apply_goal_to_overview(race_goal, today, activities, plan)
     if "csrf" not in session:
         session["csrf"] = secrets.token_urlsafe(32)
     return dict(
@@ -248,7 +258,101 @@ def dashboard_state():
         region=state["connection"]["region"] if connected else None, error=state["syncError"],
         lastSync=state["lastSync"], settings=settings, health=latest, timeline=calendar,
         plan=plan, activities=activities[:20], followsBrowserZone=follows_browser_zone,
+        raceGoal=goal_summary(race_goal) if race_goal else None,
+        healthTrends={period: health_trends(calendar, period) for period in (7, 28)},
     )
+
+
+def activity_snapshot():
+    with LOCK:
+        connection = STATE["connection"]
+        zone = STATE["settings"]["timezone"]
+        snapshot = STATE["snapshot"] or {}
+    today = local_now(zone).date()
+    activities = snapshot.get("activities", []) if connection else demo(today)[1]
+    return connection, today, activities
+
+
+@app.get("/api/runs")
+def running_history():
+    offset = request.args.get("offset", 0, type=int)
+    if not 0 <= offset <= 100000:
+        return fail("活动分页参数无效。")
+    connection, _, cached = activity_snapshot()
+    limit = 20
+    if not connection:
+        matches = [item for item in cached if running(item.get("type"))]
+        return jsonify(runs=matches[offset:offset + limit], more=len(matches) > offset + limit,
+                       nextOffset=offset + limit)
+    try:
+        matches, more = list_runs(connection, offset, limit)
+    except GarminError as error:
+        return fail(str(error), 502)
+    with LOCK:
+        if STATE["connection"] is not connection:
+            return fail("Garmin 连接已更改，请重新打开跑步记录。", 409)
+    return jsonify(runs=matches, more=more, nextOffset=offset + limit)
+
+
+@app.get("/api/runs/<int:identifier>")
+def running_review(identifier):
+    if not 0 <= identifier < 2**63:
+        return fail("活动编号无效。", 404)
+    connection, _, activities = activity_snapshot()
+    local = next((a for a in activities if a["id"] == str(identifier) and running(a.get("type"))), None)
+    if not connection:
+        return jsonify(demo_review(local)) if local else fail("没有找到这笔跑步。", 404)
+    with LOCK:
+        cached = RUN_REVIEWS.get(identifier)
+        if cached and cached[0] is connection and utc_now() < cached[1]:
+            RUN_REVIEWS.move_to_end(identifier)
+            return jsonify(cached[2])
+    try:
+        detail, fit, zones = run_detail(connection, identifier)
+        if detail is None:
+            return fail("Garmin 没有返回这笔跑步。", 404)
+        record = review(detail, fit, zones, local)
+    except GarminError as error:
+        return fail(str(error), 502)
+    with LOCK:
+        if STATE["connection"] is not connection:
+            return fail("Garmin 连接已更改，请重新打开跑步记录。", 409)
+        if record["hasFit"]:
+            RUN_REVIEWS[identifier] = (connection, utc_now() + timedelta(minutes=30), record)
+            RUN_REVIEWS.move_to_end(identifier)
+            if len(RUN_REVIEWS) > 24:
+                RUN_REVIEWS.popitem(last=False)
+    return jsonify(record)
+
+
+@app.post("/api/race-goal")
+def save_race_goal():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return fail("目标格式不正确。")
+    _, today, activities = activity_snapshot()
+    try:
+        goal = None if payload.get("clear") is True else goal_inputs(payload, today, activities)
+    except ValueError as error:
+        return fail(str(error))
+    with LOCK:
+        commit(raceGoal=goal)
+    return jsonify(ok=True)
+
+
+@app.get("/api/race-plan")
+def running_plan():
+    _, today, activities = activity_snapshot()
+    with LOCK:
+        goal = STATE["raceGoal"]
+    if not goal:
+        return jsonify(goal=None)
+    weeks = week_meta(goal)
+    current = current_week(goal, today)
+    index = request.args.get("week", current, type=int)
+    if not 0 <= index < len(weeks):
+        return fail("没有找到这周的训练计划。", 404)
+    return jsonify(goal=goal_summary(goal), week=build_week(goal, index, activities), weeks=weeks, current=current)
 
 
 @app.post("/api/connect")
@@ -308,6 +412,8 @@ def disconnect():
         if JOB["busy"]:
             return fail("同步结束后即可断开连接。", 409)
         commit(connection=None, snapshot=None, lastSync=None, lastAttempt=None, syncError=None)
+        RUN_REVIEWS.clear()
+    clear_token()
     return jsonify(ok=True)
 
 

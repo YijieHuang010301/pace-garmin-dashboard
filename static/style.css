@@ -263,3 +263,128 @@ dialog::backdrop { background: #17142968; backdrop-filter: blur(3px); }
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 .chart-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+
+/* Running reviews, race plans, and recovery trends */
+.sport-card { padding: 19px 21px; margin-top: 13px; }
+#view > .sport-card:first-child { margin-top: 0; }
+.sport-links, .sport-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.sport-actions { margin-top: 12px; }
+.sport-title, .sport-heading { display: flex; align-items: center; gap: 12px; margin: 8px 0 13px; }
+.sport-heading { justify-content: space-between; }
+.sport-heading h2, .sport-title h2 { font-size: 22px; font-weight: 740; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.sport-title p, .sport-heading p { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.detail-run-icon { display: grid; place-items: center; flex: 0 0 43px; }
+.sport-back { margin-bottom: 5px; }
+.sport-stat-grid { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 10px; }
+.sport-stat-grid.health-quick { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.sport-stat { padding: 13px 12px; border-radius: 15px; font-variant-numeric: tabular-nums; }
+.sport-stat > span { display: block; color: var(--muted); font-size: 11px; }
+.sport-stat strong { display: block; margin: 4px 0; font-size: clamp(18px, 2.2vw, 29px); letter-spacing: -.045em; line-height: 1.2; font-weight: 735; }
+.sport-stat small, .race-numbers small { margin-left: 4px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: normal; white-space: nowrap; }
+.health-quick .sport-stat strong { font-size: clamp(16px, 2.25vw, 27px); }
+.sport-insight { background: #f4f1fc; border-color: #ebe4f9; }
+.sport-insight ul { margin: 7px 0 0; padding-inline-start: 17px; font-size: 13px; line-height: 1.8; color: #4e4564; }
+.run-list-row { display: grid; grid-template-columns: 35px minmax(0,1fr) minmax(54px, auto) minmax(57px, auto) 15px; gap: 9px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); min-height: 59px; }
+.run-list-row:last-child { border-bottom: 0; }
+.run-list-row:hover strong { color: var(--accent-dark); }
+.run-list-row strong, .run-list-row > span:nth-child(2) small { display: block; overflow-wrap: anywhere; }
+.run-list-row small { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.run-list-row > [data-icon] svg { width: 13px; height: 13px; color: var(--subtle); }
+.run-list-stat { font-weight: 670; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.run-list-stat small { font-weight: 500; }
+.sport-tabs { display: flex; flex-wrap: wrap; gap: 5px; margin: 9px 0; }
+.sport-tabs button { padding: 5px 9px; min-height: 34px; border: 1px solid var(--border); border-radius: 8px; background: #f8f7fc; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.sport-tabs button[aria-pressed="true"] { color: var(--accent-dark); border-color: #d9cdf7; background: var(--accent-pale); font-weight: 660; }
+.line-chart { margin-top: 7px; }
+.line-chart canvas { display: block; width: 100%; height: 174px; cursor: crosshair; }
+.sport-readout { min-height: 22px; padding-left: 5px; color: var(--muted); font-size: 12px; }
+.sport-scrubber { display: block; margin: 0 7px 0 49px; width: calc(100% - 56px); accent-color: var(--accent); height: 22px; }
+.line-chart-dates { display: flex; justify-content: space-between; padding: 2px 7px 0 7px; color: var(--subtle); font-size: 10px; }
+.line-chart .line-chart-dates { padding-left: 49px; }
+.sport-card .line-chart + .small-print { margin-top: 8px; }
+.sport-table-wrap { overflow-x: auto; border-radius: 10px; margin-top: 6px; }
+.sport-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; text-align: right; font-size: 12px; }
+.sport-table td, .sport-table th { padding: 8px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.sport-table thead th { color: var(--muted); background: #f7f5fb; font-weight: 610; }
+.sport-table :is(th,td):first-child { text-align: left; }
+.sport-table tr:last-child td, .sport-table tr:last-child th { border-bottom-color: transparent; }
+.sport-data-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(125px,1fr)); gap: 8px; margin: 11px 0 0; }
+.sport-data-list div { padding: 8px 10px; border-radius: 9px; background: #f7f5fb; }
+.sport-data-list dt { color: var(--muted); font-size: 11px; }
+.sport-data-list dd { margin: 3px 0 0; font-weight: 670; font-variant-numeric: tabular-nums; }
+.sport-data-list small { color: var(--subtle); font-weight: 500; }
+.zone-list { display: grid; gap: 8px; margin-top: 12px; }
+.zone-row { display: grid; grid-template-columns: 49px 65px minmax(0,1fr) 52px; gap: 7px; align-items: center; font-variant-numeric: tabular-nums; font-size: 11px; }
+.zone-row small { color: var(--muted); }
+.zone-row > :last-child { text-align: right; }
+.zone-track { display: block; height: 7px; border-radius: 10px; background: #eeecf5; }
+.zone-track span { display: block; height: 100%; border-radius: 10px; background: var(--zone-color,#917bda); }
+.sleep-stage-chart { display: grid; grid-template-columns: repeat(var(--stage-count), minmax(0,1fr)); gap: 2px; height: 130px; margin-top: 12px; border-bottom: 1px solid var(--border); }
+.stage-day { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 0; padding: 0; border: 0; background: transparent; overflow: hidden; border-radius: 4px 4px 0 0; }
+.stage-day:hover, .stage-day.selected { background: #eee9fa; }
+.stage-day span { width: min(65%,34px); background: var(--stage-color); }
+.stage-day span:first-child { border-radius: 3px 3px 0 0; }
+.sleep-stage-title { margin-top: 12px; font-size: 12px; }
+.stage-key { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 7px; margin-top: 8px; }
+.stage-key div { min-width: 0; display: grid; gap: 4px; padding: 7px 8px; border-radius: 9px; background: #f7f5fb; }
+.stage-key span { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--muted); }
+.stage-key i { width: 7px; height: 7px; border-radius: 50%; background: var(--stage-color); }
+.stage-key strong { font-size: 12px; }
+.race-target { background: linear-gradient(125deg,#f1ebff,#fff 68%); border-color: #ded4f5; }
+.race-numbers { display: flex; gap: 20px; margin: 15px 0 10px; flex-wrap: wrap; }
+.race-numbers span { display: block; color: var(--muted); font-size: 11px; }
+.race-numbers strong { font-size: clamp(19px,2.8vw,28px); font-weight: 740; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.race-note { color: #7a4e36; font-size: 12px; margin-top: 6px; }
+.target-empty { margin-bottom: 13px; }
+.target-empty p { font-size: 13px; color: var(--muted); margin-top: 7px; }
+.week-controls { display: flex; gap: 5px; align-items: center; white-space: nowrap; }
+.week-controls .button { min-height: 33px; padding: 0 10px; font-size: 17px; }
+.week-controls select { min-height: 33px; border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; font-size: 12px; background: #fbfaff; color: var(--ink); }
+.workout-list { margin: 9px 0; }
+.workout-day { border-bottom: 1px solid var(--border); }
+.workout-day summary { list-style: none; padding: 8px 0; min-height: 49px; display: flex; align-items: center; gap: 9px; cursor: pointer; }
+.workout-day summary::-webkit-details-marker { display: none; }
+.workout-day:last-child { border-bottom: 0; }
+.workout-day[open] summary > [data-icon] { transform: rotate(90deg); }
+.workout-day summary > [data-icon] svg { width: 13px; height: 13px; }
+.workout-label { flex: 1; min-width: 0; }
+.workout-label strong, .workout-label small { display: block; overflow-wrap: anywhere; }
+.workout-label small, .workout-pace { font-size: 11px; color: var(--muted); }
+.workout-pace { white-space: nowrap; }
+.workout-detail { padding: 1px 6px 9px 42px; color: var(--muted); font-size: 12px; }
+.workout-blocks { padding-left: 18px; margin: 8px 0; color: var(--ink); }
+.workout-blocks li { padding: 3px 0; }
+.workout-blocks small { display: block; color: var(--muted); }
+@media (min-width: 691px) {
+  .line-chart .line-chart-dates { padding-left: 68px; }
+  .sport-scrubber { margin-left: 68px; width: calc(100% - 75px); }
+}
+@media (max-width: 1000px) {
+  .sport-stat-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (max-width: 690px) {
+  .mobile-nav { grid-template-columns: repeat(5,1fr); }
+  .sport-card { padding: 13px 14px; margin-top: 10px; border-radius: 17px; }
+  .sport-stat-grid { gap: 6px; }
+  .sport-stat { padding: 9px 7px; border-radius: 12px; }
+  .sport-stat > span { font-size: 10px; }
+  .sport-stat strong { font-size: 18px; }
+  .sport-stat small { font-size: 8px; margin-left: 2px; }
+  .sport-title h2, .sport-heading h2 { font-size: 19px; }
+  .sport-insight ul { font-size: 12px; }
+  .sport-heading { align-items: center; }
+  .sport-links { gap: 8px; }
+  .run-list-row { gap: 5px; grid-template-columns: 29px minmax(0,1fr) auto auto 12px; }
+  .run-list-row .plan-icon { width: 27px; height: 27px; }
+  .run-list-row strong { font-size: 12px; }
+  .run-list-stat { font-size: 11px; }
+  .run-list-row small { font-size: 9px; }
+  .stage-key { gap: 4px; }
+  .stage-key div { padding: 6px 4px; }
+  .stage-key strong { font-size: 10px; }
+  .week-controls select, .week-controls button { font-size: 10px; }
+  .week-controls .button { min-height: 28px; padding: 0 6px; }
+  .race-numbers { gap: 11px; }
+  .workout-pace { font-size: 10px; }
+  .sport-table th,.sport-table td { font-size: 11px; padding: 7px 4px; }
+}
