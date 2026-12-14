@@ -404,6 +404,11 @@ const paceSport = (() => {
   let intervalOverride = {};
   let intervalOpen = false;
   let intervalScroll = false;
+  let intervalGroup = "threshold";
+  let intervalSession = "t1000";
+  let intervalCalibrationOpen = false;
+  let intervalLookupOpen = false;
+  let intervalMethodOpen = false;
 
   function sourceText(reading) {
     if (!reading) return "";
@@ -481,116 +486,157 @@ const paceSport = (() => {
     }
   }
 
-  function paceToFiveK(threshold) {
-    // The threshold reference corresponds to the 60-minute equivalent in the race planner.
-    return has(threshold) ? 3600*(5000 / (3600000/threshold))**1.06 : null;
-  }
-
-  function intervalSets(weekly, distance, normal, fraction) {
-    if (weekly === null) return `${normal[0]}–${normal[1]} 组`;
-    if (weekly === 0) return "先建立基础";
-    const maximum = Math.max(1,Math.min(normal[1],Math.floor(weekly*fraction/distance)));
-    const minimum = Math.min(maximum,normal[0]);
-    return maximum === minimum ? `${maximum} 组` : `${minimum}–${maximum} 组`;
-  }
-
-  function intervalTargets(threshold, fiveK) {
-    const fallbackFiveK = fiveK ?? paceToFiveK(threshold);
-    const slowRound = (x) => Math.round(x/5)*5;
-    const bound = (x,min,max) => Math.max(min,Math.min(max,x));
-    const longRep = has(threshold) ? [Math.round(threshold*2),Math.round((threshold+5)*2)] : null;
-    const fastPace = has(fallbackFiveK) ? fallbackFiveK/5 : null;
-    const shortRep = has(fastPace) ? [Math.round(fastPace*.4),Math.round((fastPace+8)*.4)] : null;
-    return {
-      longRep, shortRep, fastPace, longRest:longRep ?
-        [bound(slowRound(longRep[0]*.17),60,150),bound(slowRound(longRep[1]*.22),75,180)] : null,
-      shortRest:shortRep ?
-        [bound(slowRound(shortRep[0]*.65),30,100),bound(slowRound(shortRep[1]*.9),45,135)] : null,
-    };
-  }
-
   function intervalRange(range) {
-    return range ? (range[0]===range[1]?runningTime(range[0]):`${runningTime(range[0])}–${runningTime(range[1])}`) : "—";
+    if (!range) return "—";
+    return range[0] === range[1] ? runningTime(range[0]) : `${runningTime(range[0])}–${runningTime(range[1])}`;
   }
 
-  function intervalCard(name, subtitle, settings) {
-    return `<section class="card sport-card interval-card">
-      ${header(name,"",subtitle)}
+  function intervalUnits(sets, unit) {
+    if (!sets) return "先选短组";
+    return sets[0] === sets[1] ? `${sets[0]} ${unit}` : `${sets[0]}–${sets[1]} ${unit}`;
+  }
+
+  function intervalInput(label, name, reading, placeholder) {
+    return `<label><span>${label}</span><input name="${name}" inputmode="text"
+      value="${has(reading)?runningTime(reading):""}" placeholder="${placeholder}" maxlength="6"></label>`;
+  }
+
+  function catalogCalibration(reference) {
+    return `<details class="catalog-extra" data-catalog-detail="calibration"${intervalCalibrationOpen?" open":""}>
+      <summary>校准参考配速 ${icon("right")}</summary>
+      <form class="form" data-sport-form="interval">
+        <div class="catalog-fields">
+          ${intervalInput("阈值配速 / 公里","pace",reference.threshold,"4:20")}
+          ${intervalInput("近期 5 公里成绩","fiveK",intervalOverride.fiveK,"20:00")}
+          ${intervalInput("近期英里成绩","mile",intervalOverride.mile,"5:40")}
+        </div>
+        <div class="form-actions">
+          <button class="button primary" type="submit">更新参考</button>
+          ${Object.values(intervalOverride).some(has)?'<button class="button" type="button" data-sport="interval-reset">恢复默认</button>':""}
+        </div>
+        <p class="form-error" id="interval-error" role="alert" hidden></p>
+      </form>
+    </details>`;
+  }
+
+  function lookupTable(session, target) {
+    if (!session.meters) return "";
+    const activePace = target?.pace ? Math.round(target.pace[0]) : null;
+    const anchor = activePace ? Math.round(activePace/15)*15 : 285;
+    const paces = [...new Set([-45,-30,-15,0,15,30,45].map(delta=>anchor+delta)
+      .concat(activePace ?? []))].filter(x=>x>=90 && x<=1200).sort((a,b)=>a-b);
+    const dynamic = ["aerobic","threshold"].includes(session.rest);
+    return `<details class="catalog-extra" data-catalog-detail="lookup"${intervalLookupOpen?" open":""}>
+      <summary>配速速查表 ${icon("right")}</summary>
+      <p class="small-print">${dynamic ? "按选定的工作段配速换算，组间为轻松慢跑。" : "工作段配速与单组时间的换算。组间恢复见主课表。"}</p>
+      <table class="sport-table catalog-table"><thead><tr><th scope="col">配速 / 公里</th>
+      <th scope="col">每组用时</th>
+      ${dynamic?'<th scope="col">组间慢跑</th>':""}</tr></thead><tbody>
+      ${paces.map(pace => {
+        const time = paceIntervals.secondsFor(session.meters,[pace,pace]);
+        return `<tr${pace===activePace?' class="catalog-current-pace"':""}><th scope="row">${runningTime(pace)}${pace===activePace?' <span>当前</span>':""}</th><td>${intervalRange(time)}</td>
+          ${dynamic?`<td>${intervalRange(paceIntervals.restSeconds(session.rest,time))}</td>`:""}</tr>`;
+      }).join("")}</tbody></table>
+    </details>`;
+  }
+
+  function intervalWorkout(group, session, refs, weeklyKm) {
+    const result = paceIntervals.workout(group,session,refs,weeklyKm);
+    const pace = result.target?.pace;
+    const source = result.target?.source;
+    const displayPace = paceText(pace?.map(Math.round));
+    const unit = result.steps ? "轮" : "组";
+    const sets = intervalUnits(result.rep.sets,unit);
+    const plannedTime = result.steps ? "见各段" : result.time ? intervalRange(result.time) : "录入成绩后换算";
+    const recovery = result.rest ? intervalRange(result.rest) : (result.recovery || "轻松恢复");
+    const seriesLength = session.meters ? `${session.meters >= 1000 ? session.meters/1000+" km" : session.meters+" m"} 工作段` :
+      result.steps ? `${result.steps.length} 段组成一轮` : `${intervalRange(session.time)} 工作段`;
+    const stepRows = result.steps?.map(step => `<li>
+      <span>${step.meters ? `${step.meters} m` : `${intervalRange(step.time)} 快跑`}</span>
+      ${step.meters && step.time ? `<strong>${intervalRange(step.time)}</strong>` : ""}
+      <small>${step.rest ? `慢跑 ${runningTime(step.rest)}` :
+        session.sets[1]>1 ? "轮间慢跑 3:00" : "进入放松跑"}</small>
+    </li>`).join("") || "";
+    return `<section class="catalog-session" aria-labelledby="catalog-session-title">
+      <div class="catalog-session-head"><div><h3 id="catalog-session-title">${session.label}</h3>
+        <p>${seriesLength}${displayPace?` · ${displayPace}`:""}</p></div>
+        ${source?`<span class="catalog-source">${escapeHtml(source)}</span>`:""}</div>
       <dl class="interval-measure">
-        <div><dt>建议组数</dt><dd>${settings.groups}</dd></div>
-        <div><dt>每组时间</dt><dd>${intervalRange(settings.rep)}</dd></div>
-        <div><dt>组间慢跑</dt><dd>${settings.rest?intervalRange(settings.rest):settings.defaultRest}</dd></div>
+        <div><dt>建议${unit}数</dt><dd>${sets}</dd></div>
+        <div><dt>每${unit}用时</dt><dd>${plannedTime}</dd></div>
+        <div><dt>${result.rest?"组间慢跑":"组间恢复"}</dt><dd>${escapeHtml(recovery)}</dd></div>
       </dl>
-      ${settings.pace?`<p class="goal-meta">目标配速 ${paceText(settings.pace)}</p>`:""}
-      <p class="small-print">${settings.note}</p>
-    </section>`;
+      ${stepRows?`<ol class="catalog-steps">${stepRows}</ol>`:""}
+      <p class="catalog-effort">${escapeHtml(result.effort)}。${escapeHtml(result.recoveryMode || "")}${escapeHtml(group.note)}</p>
+      ${result.rep.note?`<p class="catalog-note">${intervalUnits(session.sets,unit)}是常见做法。${escapeHtml(result.rep.note)}</p>`:""}
+      ${result.note?`<p class="catalog-note">${escapeHtml(result.note)}</p>`:""}
+      ${session.basis==="marathon" && pace ? '<p class="small-print">等效配速会受耐力基础和赛道影响。主训练以可持续的马拉松用力感为准。</p>' : ""}
+    </section>${lookupTable(session,result.target)}`;
   }
 
   function intervalPanel() {
     const reading = data.trainingMetrics.readings.thresholdPace;
-    const threshold = intervalOverride.threshold ?? reading?.value ?? null;
-    const fiveK = intervalOverride.fiveK;
     const weekly = data.raceGoal?.baseKm ?? data.trainingMetrics.recentWeeklyKm;
-    const targets = intervalTargets(threshold,fiveK);
-    const long = intervalCard("2 km 间歇","阈值巡航 · 练持续输出",{
-      groups:intervalSets(weekly,2,[2,4],.10),rep:targets.longRep,rest:targets.longRest,defaultRest:"1:15–2:00",
-      pace:has(threshold)?[threshold,threshold+5]:null,
-      note:weekly > 0 && weekly < 40 ? "按这份周跑量，可以做 1 组 2 km，或把主训练拆成 2 × 1 km。" :
-        "从建议组数的下限起步。第一组先跑稳，后几组以维持配速和跑姿为目标。",
-    });
-    const short = intervalCard("400 m 间歇","5 公里节奏 · 练速度控制",{
-      groups:intervalSets(weekly,.4,[4,10],.08),rep:targets.shortRep,rest:targets.shortRest,defaultRest:"0:45–1:15",
-      pace:has(targets.fastPace)?[Math.round(targets.fastPace),Math.round(targets.fastPace+8)]:null,
-      note:"从建议组数的下限起步。每组尽量接近，最后一组仍能稳住动作。",
-    });
-    const reference = intervalOverride.threshold ? "使用上方填写的阈值配速" : sourceText(reading);
-    const rows = [210,225,240,255,270,285,300,315,330,345,360,390].map(pace => {
-      const item = intervalTargets(pace);
-      return `<tr${Math.abs((threshold??-100)-pace)<=2?' class="reference-active"':""}><th scope="row">${runningTime(pace)} /公里</th>
-        <td>${intervalRange(item.longRep)}</td><td>${intervalRange(item.longRest)}</td>
-        <td>${intervalRange(item.shortRep)}</td><td>${intervalRange(item.shortRest)}</td></tr>`;
-    });
+    const groups = paceIntervals.groups;
+    const group = groups.find(item=>item.id===intervalGroup);
+    const selected = group.sessions.find(item=>item.id===intervalSession) || group.sessions[0];
+    const refs = paceIntervals.preset(intervalOverride,reading && {...reading,source:sourceText(reading)},data.raceGoal);
+    const count = groups.reduce((sum,item)=>sum+item.sessions.length,0);
+    const reference = [has(refs.threshold) ? `阈值配速 ${runningTime(Math.round(refs.threshold))}/公里` : "按体感强度选择",
+                       has(weekly)?`周跑量参考 ${weekly.toFixed(1)} 公里`:""].filter(Boolean).join(" · ");
     return `<details id="interval-panel" class="card sport-card interval-panel"${intervalOpen?" open":""}>
-      <summary><span><strong>间歇参考</strong><small>2 公里和 400 米 · 组时与组间慢跑</small></span>${icon("right")}</summary>
-      <div class="interval-content"><section class="card sport-card interval-reference">${header("换算组时","",weekly>0?`当前周跑量参考 ${weekly.toFixed(1)} 公里`:"按训练经验选择组数下限")}
-      <form class="form" data-sport-form="interval">
-        <div class="form-row">
-          <label><span>阈值配速（分:秒 / 公里）</span><input name="pace" inputmode="text" value="${has(threshold)?runningTime(threshold):""}" placeholder="例如 4:20"></label>
-          <label><span>近期 5 公里成绩（分:秒，选填）</span><input name="fiveK" inputmode="text" value="${has(fiveK)?runningTime(fiveK):""}" placeholder="例如 20:00"></label>
+      <summary><span><strong>间歇课表库</strong><small>${count} 种课表 · 组数、组时和恢复</small></span>${icon("right")}</summary>
+      <div class="interval-content">
+        <div class="catalog-toolbar">
+          <div class="catalog-groups" role="group" aria-label="训练目的">
+            ${groups.map(item=>`<button type="button" data-catalog-group="${item.id}" aria-pressed="${item===group}">${item.label}</button>`).join("")}
+          </div>
+          <div class="catalog-choices">
+            <label><span>选课表</span><select id="interval-session" aria-label="选择间歇课表">
+              ${group.sessions.map(item=>`<option value="${item.id}" ${item===selected?"selected":""}>${item.label}</option>`).join("")}
+            </select></label>
+            <p>${escapeHtml(group.purpose)}<small>${escapeHtml(reference)}</small></p>
+          </div>
         </div>
-        <div class="form-actions"><button class="button primary" type="submit">计算组时和休息</button></div>
-        <p class="form-error" id="interval-error" role="alert" hidden></p>
-      </form>
-      <p class="small-print">${reference?escapeHtml(reference)+"。":""}${fiveK?"400 米按你填写的 5 公里成绩换算。":"400 米配速按阈值推算的 5 公里等效能力换算。"}</p>
-      </section>
-      <div class="interval-grid">${long}${short}</div>
-      <section class="card sport-card interval-steps">${header("怎么做一堂间歇课")}
-      <p>先做 12–20 分钟轻松热身，再选一种主训练。组间按表慢跑恢复，最后一组结束后直接进入 10–15 分钟放松跑。</p>
-      </section>
-      <section class="card sport-card">${header("配速对照表","","组间均为轻松慢跑，表中时间为每组参考。")}
-        <div class="sport-table-wrap"><table class="sport-table interval-table"><thead><tr>
-        <th>阈值配速</th><th>2 km 用时</th><th>组间</th><th>400 m 用时</th><th>组间</th></tr></thead>
-        <tbody>${rows.join("")}</tbody></table></div>
-        <p class="small-print">参考 V.O2 对阈值巡航和快慢交替训练的定义，组数按近期或填写的周跑量给出。 <a class="link-button" href="https://vdoto2.com/learn-more/training-definitions" target="_blank" rel="noopener noreferrer">查看训练定义 ↗</a></p>
-      </section></div></details>`;
+        ${intervalWorkout(group,selected,refs,weekly)}
+        ${catalogCalibration(refs)}
+        <details class="catalog-extra" data-catalog-detail="method"${intervalMethodOpen?" open":""}>
+          <summary>热身、放松与换算依据 ${icon("right")}</summary>
+          <p>主训练前轻松跑 12–20 分钟，高强度课可加几次放松加速。完成最后一组后轻松跑 10–15 分钟。</p>
+          <p>VO₂max 间歇按约 12 分钟等效配速换算，阈值按个人参考配速换算。英里成绩留空时，短重复会使用保守的英里等效估算。训练量参考近期或手填周跑量。</p>
+          <p><a href="https://vdoto2.com/learn-more/training-definitions" target="_blank" rel="noopener noreferrer">V.O2 训练强度定义 ↗</a> ·
+          <a href="https://www.nike.com/running/half-marathon-training-plan" target="_blank" rel="noopener noreferrer">Nike 半马课表示例 ↗</a></p>
+        </details>
+      </div></details>`;
   }
 
   function updateInterval(form) {
     const input = new FormData(form);
-    const rawPace = input.get("pace").trim(), rawTime = input.get("fiveK").trim();
-    const pace = rawPace ? parseTime(rawPace) : null;
-    const time = rawTime ? parseTime(rawTime) : null;
+    const fields = [
+      ["pace","threshold",100,1200],
+      ["fiveK","fiveK",720,7200],
+      ["mile","mile",175,1200],
+    ];
+    const selected = {};
     const error = $("#interval-error");
-    if ((rawPace && (!pace || !/^\d{1,2}:\d{2}$/.test(rawPace) || pace < 100 || pace > 1200)) ||
-        (rawTime && (!time || time < 720 || time > 7200))) {
-      error.textContent = "请检查配速和 5 公里成绩，使用分:秒格式。";
-      error.hidden = false;
-      return;
+    for (const [name, key, min, max] of fields) {
+      const raw = input.get(name).trim();
+      if (!raw) continue;
+      const time = /^\d{1,3}:\d{2}$/.test(raw) ? parseTime(raw) : null;
+      if (time === null || time < min || time > max) {
+        error.textContent = "请核对配速和近期成绩，格式为分:秒。";
+        error.hidden = false;
+        form.elements[name].focus();
+        return;
+      }
+      selected[key] = time;
     }
-    intervalOverride = {threshold:pace,fiveK:time};
-    intervalOpen = true;
+    intervalOverride = selected;
+    intervalCalibrationOpen = false;
     render();
+    document.querySelector("[data-catalog-detail='calibration'] > summary")?.focus({preventScroll:true});
   }
+
 
   function paceBlocks(item) {
     return `<ol class="workout-blocks">${(item.blocks || []).map(block =>
@@ -625,6 +671,7 @@ const paceSport = (() => {
       <p class="small-print">${origin}</p>
       ${goal.aheadOfReference?'<p class="race-note">目标配速快于当前参考推算，日常课表先按当前能力配速执行。</p>':""}
       ${paces.length?`<dl class="sport-data-list pace-guide">${paces.map(([key,range])=>`<div><dt>${names[key]}</dt><dd>${paceText(range)}</dd></div>`).join("")}</dl>`:""}
+      <button class="link-button plan-catalog-link" data-sport="interval-jump">查看间歇课表库 ${icon("right")}</button>
     </section>`;
   }
 
@@ -632,20 +679,21 @@ const paceSport = (() => {
     const goal = data.raceGoal;
     if (!goal) return `<section class="card sport-card target-empty">
       ${header("设定跑步目标", '<button class="button primary" data-sport="goal-edit">设定目标</button>')}
-      <p>选择比赛距离、日期和目标完赛时间。填入近期比赛或测验成绩，课表会给出热身、主训练、组间恢复和放松的配速。</p>
-      </section>${intervalPanel()}${hero()}<div class="secondary-grid">${planCard(true)}${goalCard()}</div>`;
+      <p>按比赛日期、距离和近期成绩生成周期课表。</p>
+      <button class="link-button plan-catalog-link" data-sport="interval-jump">查看间歇课表库 ${icon("right")}</button>
+      </section><div class="secondary-grid">${planCard(true)}${goalCard()}</div>${intervalPanel()}`;
     const key = String(selectedWeek ?? "current");
     const payload = plans.get(key);
     if (!payload?.week) {
       const problem = errors.get("week:"+key);
-      return `${raceTarget(goal)}${intervalPanel()}<section class="card sport-card">${header("周期课表")}
+      return `${raceTarget(goal)}<section class="card sport-card">${header("周期课表")}
         ${empty(problem || "正在载入周期课表…")}
         ${problem?'<button class="button" data-sport="retry-week">重试</button>':""}
-      </section>`;
+      </section>${intervalPanel()}`;
     }
     const week = payload.week;
     const offset = week.index;
-    return `${raceTarget(goal)}${intervalPanel()}<section class="card sport-card">
+    return `${raceTarget(goal)}<section class="card sport-card">
       <div class="card-heading"><div><h2>第 ${offset+1} 周 · ${week.phase}</h2><p class="subhead">${short(week.start)} 开始 · 计划跑量 ${week.plannedKm} 公里${week.phase==="比赛周"?"（赛前）":""}</p></div>
       <div class="week-controls">
         <button class="button" data-week="${offset-1}" ${offset===0?"disabled":""} aria-label="上一周">‹</button>
@@ -662,7 +710,7 @@ const paceSport = (() => {
         ${item.date===data.date && data.plan[0]?.adjustedToday ? `<p class="race-note">今日恢复建议：${escapeHtml(data.plan[0].detail)}</p>` : ""}
         ${paceBlocks(item)}</div></details>`).join("")}</div>
       <p class="small-print">训练时长为估算。RPE 用 1–10 分表示主观用力程度。</p>
-    </section>`;
+    </section>${intervalPanel()}`;
   }
 
   function raceDialog() {
@@ -758,9 +806,16 @@ const paceSport = (() => {
   }
 
   document.addEventListener("click", event => {
-    const target = event.target.closest("[data-sport],[data-run-metric],[data-health-metric],[data-health-range],[data-sleep-date],[data-split-view],[data-week]");
+    const target = event.target.closest("[data-sport],[data-run-metric],[data-health-metric],[data-health-range],[data-sleep-date],[data-split-view],[data-week],[data-catalog-group]");
     if (!target || !data) return;
     const item = target.dataset;
+    if (item.catalogGroup) {
+      intervalGroup = item.catalogGroup;
+      intervalLookupOpen = false;
+      render();
+      document.querySelector(`[data-catalog-group="${CSS.escape(intervalGroup)}"]`)?.focus({preventScroll:true});
+      return;
+    }
     if (item.sport === "goal-edit") return raceDialog();
     if (item.sport === "threshold-edit") return thresholdDialog();
     if (item.sport === "interval-jump") {
@@ -768,6 +823,12 @@ const paceSport = (() => {
       intervalScroll = true;
       if (currentView() === "plan") render();
       else location.hash = "plan";
+      return;
+    }
+    if (item.sport === "interval-reset") {
+      intervalOverride = {};
+      render();
+      document.querySelector("[data-catalog-detail='calibration'] input")?.focus({preventScroll:true});
       return;
     }
     if (item.sport === "goal-remove") {
@@ -794,13 +855,25 @@ const paceSport = (() => {
   });
 
   document.addEventListener("change", event => {
+    if (event.target.id === "interval-session") {
+      intervalSession = event.target.value;
+      intervalLookupOpen = false;
+      render();
+      $("#interval-session")?.focus({preventScroll:true});
+      return;
+    }
     if (event.target.id !== "plan-week") return;
     selectedWeek = Number(event.target.value);
     render();
   });
 
   document.addEventListener("toggle", event => {
-    if (event.target.id === "interval-panel" && event.target.isConnected) intervalOpen = event.target.open;
+    if (!event.target.isConnected) return;
+    const detail = event.target.dataset.catalogDetail;
+    if (event.target.id === "interval-panel") intervalOpen = event.target.open;
+    if (detail === "calibration") intervalCalibrationOpen = event.target.open;
+    if (detail === "lookup") intervalLookupOpen = event.target.open;
+    if (detail === "method") intervalMethodOpen = event.target.open;
   }, true);
 
   document.addEventListener("submit", event => {

@@ -69,7 +69,7 @@ RUN_REVIEWS = OrderedDict()
 app = Flask(__name__, static_folder="static")
 ASSET_VERSIONS = {
     name: sha256((ROOT / "static" / name).read_bytes()).hexdigest()[:12]
-    for name in ("app.js", "sport.js", "style.css", "hero.webp")
+    for name in ("app.js", "sport.js", "intervals.js", "style.css", "hero.webp")
 }
 app.config.update(
     SECRET_KEY=SECRET,
