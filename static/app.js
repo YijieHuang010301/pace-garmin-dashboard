@@ -102,7 +102,7 @@ async function refresh(force = false) {
   const next = await api(`/api/dashboard?tz=${encodeURIComponent(browserZone)}`);
   if (request !== refreshIndex) return data;
   const changed = !data || data.settings.timezone !== next.settings.timezone ||
-    ["date","connected","busy","lastSync","error"].some(key => data[key] !== next[key]) ||
+    ["date","connected","busy","lastSync","error","yearTrendCached"].some(key => data[key] !== next[key]) ||
     JSON.stringify(data.runningTotals) !== JSON.stringify(next.runningTotals);
   data = next;
   if (force || changed) render();
@@ -173,7 +173,10 @@ function render() {
   view.innerHTML = shown[active]();
   paintSparks();
   paceSport.afterRender(active);
-  ensureTrend(active === "health" ? paceSport.healthPeriod() : active === "trends" ? localeRange : 7);
+  ensureTrend(activeTrendRange());
+  if (active === "trends" && localeRange !== 365 && data.yearTrendCached && !trendResponses.has(365)) {
+    loadTrend(365, true);
+  }
 }
 
 function hero() {
@@ -251,21 +254,32 @@ function paintSparks() {
 }
 
 function trendWindow(range) {
-  const remote = trendResponses.get(range);
-  if (remote) return remote;
-  const rows = data.timeline.slice(-Math.min(range,28));
-  return {rows, grouping:"day", analysis:data.healthTrends[range] || data.healthTrends[28],
-    fromDate:rows[0]?.date, toDate:rows.at(-1)?.date, pending:range>7, ready:range===7};
+  if (range !== 7) return trendResponses.get(range) || {ready:false};
+  const rows = data.timeline.slice(-range);
+  return {rows, grouping:"day", analysis:data.healthTrends[range],
+    fromDate:rows[0]?.date, toDate:rows.at(-1)?.date, ready:true};
 }
 
 function trendNotice(window) {
-  if (window.error) return `<p class="trend-coverage" role="status">${escapeHtml(window.error)}</p>`;
-  if (window.pending && data.connected) return '<p class="trend-coverage" role="status">正在补同步 Garmin 历史，先显示已有记录。</p>';
   if (window.fromDate && window.toDate) {
     const grouping = {day:"按天",week:"按周",month:"按月"}[window.grouping];
     return `<p class="trend-coverage">${window.fromDate} 至 ${window.toDate} · ${grouping}</p>`;
   }
   return "";
+}
+
+function trendWaiting(range, period) {
+  const label = trendRanges.find(([value])=>value===range)[1];
+  const message = period.error || (period.pending
+    ? `正在补同步 Garmin 历史，完成后会自动显示 ${label}趋势。`
+    : `正在读取 ${label}趋势…`);
+  return `<div class="trend-waiting" role="status"><p>${escapeHtml(message)}</p>
+    ${period.error ? '<button class="link-button" data-action="retry-trend">重新读取</button>' : ""}</div>`;
+}
+
+function activeTrendRange() {
+  const page = currentView();
+  return page === "health" ? paceSport.healthPeriod() : page === "trends" ? localeRange : 7;
 }
 
 function ensureTrend(range, force = false) {
@@ -276,6 +290,12 @@ function ensureTrend(range, force = false) {
     if (existing.pending) trendPoll = setTimeout(() => ensureTrend(range,true),3500);
     return;
   }
+  loadTrend(range);
+}
+
+function loadTrend(range, prefetch = false) {
+  if (trendRequests.has(range)) return;
+  const existing = trendResponses.get(range);
   const source = trendSource;
   trendRequests.add(range);
   api(`/api/trends?period=${range}`).then(result => {
@@ -283,13 +303,11 @@ function ensureTrend(range, force = false) {
     trendResponses.set(range,result);
     if (result.ready && existing?.pending && data.connected) refresh().catch(scheduleRefresh);
   }).catch(error => {
-    if (source === trendSource) trendResponses.set(range,{...trendWindow(range),pending:false,error:error.message});
+    if (source === trendSource && !prefetch) trendResponses.set(range,{ready:false,error:error.message});
   }).finally(() => {
     if (source !== trendSource) return;
     trendRequests.delete(range);
-    const page = currentView();
-    if ((page === "trends" && localeRange === range) ||
-        (page === "health" && paceSport.healthPeriod() === range)) render();
+    if (activeTrendRange() === range) render();
   });
 }
 
@@ -364,6 +382,17 @@ function chart() {
   const metric = chartMetric;
   const config = trendMetrics[metric];
   const period = trendWindow(localeRange);
+  const header = `<section class="card chart-card expanded training-trend" aria-labelledby="chart-title">
+      <div class="card-heading">
+        <div><h2 id="chart-title">${config.title}</h2><p class="subhead">按所选时间窗口汇总</p></div>
+        <div class="chart-controls" aria-label="趋势时间范围">${trendRanges.map(([n,label]) =>
+          `<button data-range="${n}" aria-pressed="${localeRange===n}">${label}</button>`).join("")}</div>
+      </div>
+      <div class="training-metrics" role="group" aria-label="图表指标">
+        ${Object.entries(trendMetrics).map(([key,item]) =>
+         `<button data-metric="${key}" aria-pressed="${key===metric}">${item.label}</button>`).join("")}
+      </div>`;
+  if (!period.ready) return `${header}${trendWaiting(localeRange,period)}</section>`;
   const rows = period.rows;
   const values = rows.map(row => chartValue(row,metric));
   const total = values.reduce((a,b) => a+(b ?? 0),0);
@@ -379,16 +408,7 @@ function chart() {
     `${unit} · ${count} ${config.count==="runCount"?"次跑步":"项活动"}`;
   const defaultDetail = partial ? "部分活动缺少 Garmin 负荷" :
     missingDistance ? "部分跑步缺距离，跑量按已记录距离累计" : "点击柱形查看该时段";
-  return `<section class="card chart-card expanded training-trend" aria-labelledby="chart-title">
-      <div class="card-heading">
-        <div><h2 id="chart-title">${config.title}</h2><p class="subhead">按所选时间窗口汇总</p></div>
-        <div class="chart-controls" aria-label="趋势时间范围">${trendRanges.map(([n,label]) =>
-          `<button data-range="${n}" aria-pressed="${localeRange===n}">${label}</button>`).join("")}</div>
-      </div>
-      <div class="training-metrics" role="group" aria-label="图表指标">
-        ${Object.entries(trendMetrics).map(([key,item]) =>
-         `<button data-metric="${key}" aria-pressed="${key===metric}">${item.label}</button>`).join("")}
-      </div>
+  return `${header}
       <p class="chart-summary"><strong>${summary}</strong><span>${totalCaption}</span></p>
       ${trendNotice(period)}
       <div class="chart">
@@ -630,6 +650,7 @@ document.addEventListener("click", event => {
     return;
   }
   switch (control.dataset.action) {
+    case "retry-trend": trendResponses.delete(activeTrendRange()); render(); break;
     case "close": closeDialog(); break;
     case "info": metricDialog(); break;
     case "settings": settingsDialog(); break;

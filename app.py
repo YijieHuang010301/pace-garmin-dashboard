@@ -21,7 +21,7 @@ from race_plan import apply_goal_to_overview, build_week, current_week, goal_inp
 from run_analysis import demo_review, review
 from running_stats import calendar_totals, synced
 from training_metrics import activity_readings, display_metrics
-from trend_history import PERIODS, archive_records, period_rows
+from trend_history import PERIODS, archive_records, period_rows, uncovered_ranges
 
 
 ROOT = Path(__file__).resolve().parent
@@ -256,7 +256,10 @@ def dashboard_state():
     today = local_now(settings["timezone"]).date()
     snapshot = state["snapshot"] if connected else None
     if connected:
-        days, activities = (snapshot or {}).get("days", {}), (snapshot or {}).get("activities", [])
+        recent_start = (today - timedelta(days=27)).isoformat()
+        days = {day: row for day, row in (history or {}).get("days", {}).items() if day >= recent_start}
+        days.update((snapshot or {}).get("days", {}))
+        activities = (snapshot or {}).get("activities", [])
         records, coverage = trend_activity_data(history, snapshot, today)
     else:
         days, activities = demo(today)
@@ -282,6 +285,7 @@ def dashboard_state():
         healthTrends={period: health_trends(calendar, period) for period in (7, 28)},
         trainingMetrics=display_metrics(snapshot, activities, state["manualThreshold"], race_goal, not connected),
         runningTotals=calendar_totals(today, records, coverage),
+        yearTrendCached=not connected or not uncovered_ranges(today - timedelta(days=364), today, coverage),
     )
 
 
@@ -309,24 +313,31 @@ def trend_activity_data(history, snapshot, today):
 
 
 def execute_history(connection, today):
-    first, last = today - timedelta(days=365), today - timedelta(days=28)
+    first = today - timedelta(days=365)
     try:
         def still_connected():
             with LOCK:
                 return STATE["connection"] is connection
 
-        result = fetch_trend_history(connection, first, last, still_connected)
-        if result is None:
-            return
-        days, activities = result
-        history = {"start": first.isoformat(), "end": last.isoformat(), "days": days, "activities": activities}
+        with LOCK:
+            _, coverage = trend_activity_data(STATE["trendHistory"], STATE["snapshot"], today)
+        history = {"start": first.isoformat(), "end": today.isoformat(), "days": {}, "activities": []}
+        for start, end in reversed(uncovered_ranges(first, today, coverage)):
+            result = fetch_trend_history(connection, start, end, still_connected)
+            if result is None:
+                return
+            days, activities = result
+            history["days"].update(days)
+            history["activities"].extend(activities)
         with LOCK:
             if STATE["connection"] is connection:
+                existing = STATE["trendHistory"]
+                if existing:
+                    history = archive_records(history, existing, today)
                 recent = STATE["snapshot"]
                 if recent:
                     start, end = snapshot_range(recent, today)
-                    if date.fromisoformat(start) <= last + timedelta(days=1):
-                        history = archive_records(history, {**recent, "start": start, "end": end}, today)
+                    history = archive_records(history, {**recent, "start": start, "end": end}, today)
                 commit(trendHistory=history)
     except Exception as error:
         app.logger.info("Garmin history sync incomplete (%s)", type(error).__name__)
@@ -358,9 +369,8 @@ def training_trends():
         if not connection:
             ready, pending, error = True, False, None
         else:
-            recent = snapshot_range(snapshot, today) if snapshot else None
-            ready = bool(recent and (recent[0] <= since or history and history["start"] <= since
-                                     and date.fromisoformat(history["end"]) + timedelta(days=1) >= date.fromisoformat(recent[0])))
+            records, coverage = trend_activity_data(history, snapshot, today)
+            ready = not uncovered_ranges(date.fromisoformat(since), today, coverage)
             job_matches = HISTORY_JOB["connection"] is connection
             failed = job_matches and HISTORY_JOB["error"]
             retry = not failed or utc_now() - HISTORY_JOB["attempt"] >= timedelta(minutes=3)
@@ -371,7 +381,6 @@ def training_trends():
             pending = not ready and (JOB["busy"] or job_matches and HISTORY_JOB["busy"])
             error = HISTORY_JOB["error"] if not ready and job_matches else None
     if connection:
-        records, coverage = trend_activity_data(history, snapshot, today)
         days = {**(history or {}).get("days", {}), **(snapshot or {}).get("days", {})}
     else:
         coverage = [(since, today.isoformat())]

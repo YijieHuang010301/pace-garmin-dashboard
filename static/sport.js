@@ -373,6 +373,9 @@ const paceSport = (() => {
 
   function healthPage() {
     const window = trendWindow(healthRange);
+    const heading = `<div class="sport-heading"><div><h2>个人恢复趋势</h2><p>根据佩戴和设备能力显示可用记录</p></div>
+      ${toggle(trendRanges,healthRange,"health-range")}</div>`;
+    if (!window.ready) return `${heading}<section class="card sport-card">${trendWaiting(healthRange,window)}</section>`;
     const rows = window.rows;
     const analysis = window.analysis;
     const metric = activeHealth;
@@ -384,8 +387,7 @@ const paceSport = (() => {
       return stat(cfg[0],value(key,info.median),info.median!==null?cfg[1]:"",
         info.count ? `${info.count} 天有记录 · 中位数` : "暂无测量");
     });
-    return `<div class="sport-heading"><div><h2>个人恢复趋势</h2><p>根据佩戴和设备能力显示可用记录</p></div>
-      ${toggle(trendRanges,healthRange,"health-range")}</div>
+    return `${heading}
       ${trendNotice(window)}
       <div class="sport-stat-grid health-quick">${quick.join("")}</div>
       <section class="card sport-card sport-insight">${header(escapeHtml(analysis.context))}

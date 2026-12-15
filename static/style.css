@@ -504,6 +504,9 @@ dialog::backdrop { background: #17142968; backdrop-filter: blur(3px); }
 .training-nav a { min-width: 105px; min-height: 35px; display: inline-grid; place-items: center; color: var(--muted); border-radius: 8px; font-size: 13px; font-weight: 630; }
 .training-nav a[aria-current="page"] { color: var(--accent-dark); background: #fff; box-shadow: 0 1px 4px #2d1b4a12; }
 .training-trend { margin-top: 13px; }
+.trend-waiting { min-height: 145px; display: grid; place-content: center; gap: 6px; padding: 12px;
+  text-align: center; color: var(--muted); font-size: 13px; }
+.trend-waiting button { justify-self: center; }
 .training-metrics { display: flex; flex-wrap: wrap; gap: 5px; margin: 9px 0 4px; }
 .training-metrics button { border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; min-height: 31px; background: #faf9fd; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .training-metrics button[aria-pressed="true"] { background: var(--accent-pale); color: var(--accent-dark); border-color: #ded2f4; font-weight: 650; }

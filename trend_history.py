@@ -16,6 +16,27 @@ HEALTH_FIELDS = (
 STAGES = ("deep", "light", "rem", "awake")
 
 
+def uncovered_ranges(first, last, coverage):
+    """Return the inclusive date spans outside any synced window."""
+    missing = []
+    cursor = first
+    day = timedelta(days=1)
+    for start, end in sorted(coverage):
+        left, right = date.fromisoformat(start), date.fromisoformat(end)
+        if right < cursor:
+            continue
+        if left > last:
+            break
+        if left > cursor:
+            missing.append((cursor, left - day))
+        cursor = max(cursor, right + day)
+        if cursor > last:
+            break
+    if cursor <= last:
+        missing.append((cursor, last))
+    return missing
+
+
 def archive_records(older, recent, today):
     cutoff = (today - timedelta(days=365)).isoformat()
     days = {day: row for source in (older, recent) for day, row in source.get("days", {}).items()
