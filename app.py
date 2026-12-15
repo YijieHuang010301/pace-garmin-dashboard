@@ -19,6 +19,7 @@ from health_analysis import trends as health_trends
 from planning import demo, training_plan, trend
 from race_plan import apply_goal_to_overview, build_week, current_week, goal_inputs, goal_summary, iso, week_meta
 from run_analysis import demo_review, review
+from running_stats import calendar_totals, synced
 from training_metrics import activity_readings, display_metrics
 from trend_history import PERIODS, archive_records, period_rows
 
@@ -244,6 +245,7 @@ def dashboard():
 def dashboard_state():
     with LOCK:
         state = copy.deepcopy({key: value for key, value in STATE.items() if key != "trendHistory"})
+        history = STATE["trendHistory"]
         busy = JOB["busy"]
     settings = state["settings"]
     connected = state["connection"] is not None
@@ -255,9 +257,16 @@ def dashboard_state():
     snapshot = state["snapshot"] if connected else None
     if connected:
         days, activities = (snapshot or {}).get("days", {}), (snapshot or {}).get("activities", [])
+        records, coverage = trend_activity_data(history, snapshot, today)
     else:
         days, activities = demo(today)
-    calendar = trend(today, days, activities)
+        first = today.replace(month=1, day=1)
+        demo_count = max(28, (today - first).days + 1)
+        records = demo(today, demo_count)[1] if demo_count > 28 else activities
+        coverage = [((today - timedelta(days=demo_count-1)).isoformat(), today.isoformat())]
+    calendar = trend(today, days, records)
+    for day in calendar:
+        day["covered"] = synced(day["date"], coverage)
     latest = days.get(today.isoformat(), {})
     plan = training_plan(today, latest, calendar, activities, settings["goal"], settings["focus"])
     race_goal = state.get("raceGoal")
@@ -272,6 +281,7 @@ def dashboard_state():
         raceGoal=goal_summary(race_goal) if race_goal else None,
         healthTrends={period: health_trends(calendar, period) for period in (7, 28)},
         trainingMetrics=display_metrics(snapshot, activities, state["manualThreshold"], race_goal, not connected),
+        runningTotals=calendar_totals(today, records, coverage),
     )
 
 
@@ -290,8 +300,16 @@ def snapshot_range(snapshot, today):
     return snapshot.get("start", (end - timedelta(days=27)).isoformat()), end.isoformat()
 
 
+def trend_activity_data(history, snapshot, today):
+    coverage = [(history["start"], history["end"])] if history else []
+    if snapshot:
+        coverage.append(snapshot_range(snapshot, today))
+    records = {item["id"]: item for source in (history, snapshot) for item in (source or {}).get("activities", [])}
+    return list(records.values()), coverage
+
+
 def execute_history(connection, today):
-    first, last = today - timedelta(days=364), today - timedelta(days=28)
+    first, last = today - timedelta(days=365), today - timedelta(days=28)
     try:
         def still_connected():
             with LOCK:
@@ -353,12 +371,8 @@ def training_trends():
             pending = not ready and (JOB["busy"] or job_matches and HISTORY_JOB["busy"])
             error = HISTORY_JOB["error"] if not ready and job_matches else None
     if connection:
-        coverage = [(history["start"], history["end"])] if history else []
-        if recent:
-            coverage.append(recent)
+        records, coverage = trend_activity_data(history, snapshot, today)
         days = {**(history or {}).get("days", {}), **(snapshot or {}).get("days", {})}
-        activities = {a["id"]: a for source in (history, snapshot) for a in (source or {}).get("activities", [])}
-        records = list(activities.values())
     else:
         coverage = [(since, today.isoformat())]
         days, records = demo(today, period)

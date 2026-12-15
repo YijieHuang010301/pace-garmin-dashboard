@@ -103,7 +103,6 @@ h1 { font-size: 34px; line-height: 1.24; font-weight: 760; letter-spacing: -.065
 .metric-ring { --ring-fill: #3ba485; width: 49px; height: 49px; border-radius: 50%; background: conic-gradient(var(--ring-fill) var(--ring-progress),#eaf4ef var(--ring-progress)); position: relative; display: grid; place-items: center; }
 .metric-ring::before { content: ""; display: block; position: absolute; inset: 5px; background: white; border-radius: 50%; }
 .metric-ring svg { width: 16px; height: 16px; position: relative; }
-.dashboard-grid { display: grid; grid-template-columns: minmax(0,1.45fr) minmax(0,1fr); gap: 15px; margin-top: 19px; align-items: stretch; }
 .chart-card, .plan-card, .activity-card, .goal-card { padding: 16px 17px; }
 .card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
 .card-heading .subhead { margin-top: 4px; color: var(--subtle); font-size: 11px; }
@@ -154,7 +153,6 @@ h1 { font-size: 34px; line-height: 1.24; font-weight: 760; letter-spacing: -.065
 .goal-track span { display: block; width: var(--goal-width); height: 100%; border-radius: 20px; background: #7d65d5; }
 .goal-meta, .empty-state, .small-print { color: var(--muted); font-size: 12px; line-height: 1.65; }
 .empty-state { padding: 16px 0; }
-.health-section.secondary { margin-top: 17px; }
 .initial-loading { padding: 34px 0; color: var(--muted); }
 .app-notice { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 13px; margin-bottom: 11px; border-radius: 10px; background: #fbefe6; color: #824d24; font-size: 12px; }
 .app-notice .link-button { color: inherit; }
@@ -244,7 +242,7 @@ dialog::backdrop { background: #17142968; backdrop-filter: blur(3px); }
   .metric-reading small { font-size: 9px; margin-left: 1px; }
   .metric-foot { font-size: 9px; padding-right: 0; margin-top: 5px; }
   .metric-graphics, .metric-graphics.ring-graphic { display: none; }
-  .dashboard-grid, .secondary-grid { grid-template-columns: minmax(0,1fr); gap: 10px; margin-top: 13px; }
+  .secondary-grid { grid-template-columns: minmax(0,1fr); gap: 10px; margin-top: 13px; }
   .chart-card, .plan-card, .activity-card, .goal-card { padding: 13px 14px; border-radius: 17px; }
   .chart-card.expanded .chart { grid-template-rows: 115px 21px; }
   .mobile-nav { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; bottom: 0; left: 0; right: 0; padding: 5px 5px calc(5px + env(safe-area-inset-bottom)); background: #fffffff2; backdrop-filter: blur(12px); border-top: 1px solid var(--border); z-index: 3; }
@@ -262,7 +260,6 @@ dialog::backdrop { background: #17142968; backdrop-filter: blur(3px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
-.chart-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 
 /* Running reviews, race plans, and recovery trends */
 .sport-card { padding: 19px 21px; margin-top: 13px; }
@@ -363,7 +360,6 @@ dialog::backdrop { background: #17142968; backdrop-filter: blur(3px); }
   .sport-stat-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
 }
 @media (max-width: 690px) {
-  .mobile-nav { grid-template-columns: repeat(5,1fr); }
   .sport-card { padding: 13px 14px; margin-top: 10px; border-radius: 17px; }
   .sport-stat-grid { gap: 6px; }
   .sport-stat { padding: 9px 7px; border-radius: 12px; }
@@ -485,4 +481,56 @@ dialog::backdrop { background: #17142968; backdrop-filter: blur(3px); }
   .catalog-session .interval-measure dd { font-size: 12px; }
   .catalog-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .catalog-choices { align-items: center; }
+}
+
+.overview-lead { display: grid; grid-template-columns: minmax(0,1.32fr) minmax(0,1fr); gap: 14px; }
+.overview-lead .hero { min-height: 198px; padding: 22px 25px; }
+.overview-lead .hero h2 { font-size: clamp(25px,3vw,38px); max-width: 77%; }
+.overview-lead .hero p { max-width: 77%; }
+.mileage-card { padding: 17px 19px; margin-top: 13px; }
+.overview-lead .mileage-card { margin: 0; }
+.mileage-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); margin: 11px 0 0; gap: 8px; }
+.compact .mileage-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.mileage-period { min-width: 0; padding: 11px; border-radius: 12px; background: #f7f5fc; border: 1px solid #eeebf5; }
+.mileage-period dt { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 3px 6px; font-weight: 690; font-size: 12px; color: #392f50; }
+.mileage-dates { color: var(--subtle); font-size: 10px; font-weight: 500; white-space: nowrap; }
+.mileage-value, .mileage-info, .mileage-coverage { margin: 0; }
+.mileage-value { margin: 3px 0 1px; color: #282036; font-variant-numeric: tabular-nums; font-size: clamp(23px,3vw,37px); line-height: 1.12; font-weight: 750; letter-spacing: -.052em; overflow-wrap: anywhere; }
+.mileage-value small { color: var(--muted); margin-left: 3px; font-size: 10px; font-weight: 630; white-space: nowrap; letter-spacing: 0; }
+.mileage-info, .mileage-coverage { margin-top: 4px; font-size: 11px; color: var(--muted); }
+.mileage-coverage { color: #8b5638; font-size: 10px; }
+.mileage-note { margin-top: 9px; }
+.training-nav { display: inline-flex; max-width: 100%; gap: 4px; padding: 4px; border-radius: 11px; background: #efedf6; }
+.training-nav a { min-width: 105px; min-height: 35px; display: inline-grid; place-items: center; color: var(--muted); border-radius: 8px; font-size: 13px; font-weight: 630; }
+.training-nav a[aria-current="page"] { color: var(--accent-dark); background: #fff; box-shadow: 0 1px 4px #2d1b4a12; }
+.training-trend { margin-top: 13px; }
+.training-metrics { display: flex; flex-wrap: wrap; gap: 5px; margin: 9px 0 4px; }
+.training-metrics button { border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; min-height: 31px; background: #faf9fd; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.training-metrics button[aria-pressed="true"] { background: var(--accent-pale); color: var(--accent-dark); border-color: #ded2f4; font-weight: 650; }
+.all-activities { margin-top: 13px; }
+.all-activities summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; list-style: none; gap: 7px; color: var(--accent-dark); min-height: 30px; font-weight: 660; }
+.all-activities summary::-webkit-details-marker { display: none; }
+.all-activities[open] summary > span { transform: rotate(90deg); }
+.all-activities summary svg { width: 14px; height: 14px; }
+@media (max-width: 950px) {
+  .overview-lead { grid-template-columns: minmax(0,1.05fr) minmax(0,1fr); gap: 9px; }
+  .overview-lead .hero p { max-width: 95%; }
+}
+@media (max-width: 690px) {
+  .overview-lead { grid-template-columns: minmax(0,1fr); gap: 9px; }
+  .overview-lead .hero { min-height: 170px; padding: 16px 18px; }
+  .overview-lead .hero h2 { font-size: clamp(23px,6.3vw,32px); max-width: 100%; }
+  .overview-lead .hero p { max-width: 84%; }
+  .mileage-card { padding: 12px 13px; margin-top: 10px; border-radius: 17px; }
+  .mileage-grid { gap: 5px; margin-top: 8px; }
+  .mileage-period { padding: 7px; }
+  .mileage-period dt { font-size: 11px; }
+  .mileage-dates, .mileage-info { font-size: 9px; }
+  .mileage-value { font-size: clamp(19px,5.3vw,29px); }
+  .mileage-value small { font-size: 8px; margin-left: 2px; }
+  .training-nav { width: 100%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .training-nav a { min-width: 0; min-height: 37px; }
+  .training-trend { margin-top: 10px; }
+  .training-metrics { gap: 4px; }
+  .training-metrics button { padding-inline: 7px; }
 }

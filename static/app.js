@@ -22,7 +22,7 @@ const shapes = {
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
 };
-const views = {overview: "今日概览", runs: "跑步记录", trends: "训练趋势", health: "身体趋势", plan: "训练计划"};
+const views = {overview: "今日概览", runs: "训练", trends: "训练", health: "身体趋势", plan: "训练计划"};
 const hrvStatus = {BALANCED: "处于个人基线", UNBALANCED: "偏离个人基线", LOW: "低于个人基线", POOR: "水平偏低"};
 const sports = {balanced: "通用体能", running: "跑步", cycling: "骑行"};
 const zones = {
@@ -43,8 +43,10 @@ const toast = $("#toast");
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 let data;
 let localeRange = 7;
-let chartMetric = "minutes";
+let chartMetric = "runMeters";
 let selectedBar;
+let allActivitiesOpen = false;
+let runningListScroll = 0;
 const trendRanges = [[7,"7 天"],[30,"1 个月"],[90,"3 个月"],[365,"1 年"]];
 const trendResponses = new Map();
 const trendRequests = new Set();
@@ -100,7 +102,8 @@ async function refresh(force = false) {
   const next = await api(`/api/dashboard?tz=${encodeURIComponent(browserZone)}`);
   if (request !== refreshIndex) return data;
   const changed = !data || data.settings.timezone !== next.settings.timezone ||
-    ["date","connected","busy","lastSync","error"].some(key => data[key] !== next[key]);
+    ["date","connected","busy","lastSync","error"].some(key => data[key] !== next[key]) ||
+    JSON.stringify(data.runningTotals) !== JSON.stringify(next.runningTotals);
   data = next;
   if (force || changed) render();
   scheduleRefresh();
@@ -140,7 +143,8 @@ function render() {
     trendSource = trendKey;
   }
   paceSport.beforeRender();
-  $("#page-title").textContent = views[active];
+  const reviewingRun = active === "runs" && /^#runs\/\d+$/.test(location.hash);
+  $("#page-title").textContent = reviewingRun ? "跑步复盘" : views[active];
   $("#display-date").textContent = `${short(data.date)} · ${weekday(data.date)}`;
   $("#source-label").textContent = data.connected ? "Garmin 数据" : "示例数据";
   $("#source-badge").classList.toggle("live", data.connected);
@@ -154,37 +158,36 @@ function render() {
   notice.hidden = !data.error;
   notice.innerHTML = data.error ? `<span>${escapeHtml(data.error)}</span><button class="link-button" data-action="connection">连接设置${icon("right")}</button>` : "";
   document.querySelectorAll("nav [data-view]").forEach(link => {
-    const isActive = active === link.dataset.view;
+    const isActive = (active === "runs" ? "trends" : active) === link.dataset.view;
     link.classList.toggle("active", isActive);
     if (isActive) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   const shown = {
-    overview: () => `${hero()}${healthCards()}<div class="dashboard-grid">${chart()}${planCard()}</div>${paceSport.recent()}`,
-    runs: paceSport.runs,
-    trends: () => `${paceSport.trainingSection()}<section class="training-chart-panel">${chart(true)}</section><div class="secondary-grid">${activityCard()}${goalCard()}</div>${healthCards(true)}`,
+    overview: () => `<div class="overview-lead">${hero()}${runningVolume(true)}</div>${healthCards()}${paceSport.recent()}`,
+    runs: () => `${reviewingRun ? "" : trainingNav(active)}${paceSport.runs()}`,
+    trends: () => `${trainingNav(active)}${runningVolume()}${chart()}${paceSport.trainingSection()}${activityCard()}`,
     health: paceSport.healthPage,
     plan: paceSport.planPage,
   };
   view.innerHTML = shown[active]();
   paintSparks();
   paceSport.afterRender(active);
-  ensureTrend(active === "health" ? paceSport.healthPeriod() : ["overview","trends"].includes(active) ? localeRange : 7);
+  ensureTrend(active === "health" ? paceSport.healthPeriod() : active === "trends" ? localeRange : 7);
 }
 
 function hero() {
   const first = data.plan[0];
-  const duration = first.kind === "rest" && first.name.includes("休息") ? "" : `<span> · ${first.minutes} 分钟</span>`;
-  const action = currentView() === "plan" ? 'data-day="0"' : 'data-action="today-plan"';
+  const duration = first.minutes ? `<span> · ${first.minutes} 分钟</span>` : "";
   return `<section class="hero" aria-labelledby="today-title">
     <span class="kicker">${icon("spark")}今日训练建议</span>
     <h2 id="today-title">${escapeHtml(first.name)}${duration}</h2>
     <p>${escapeHtml(first.detail)}</p>
-    <button class="button hero-button" ${action}>查看今日计划 ${icon("arrow")}</button>
+    <button class="button hero-button" data-day="0">查看今日安排 ${icon("arrow")}</button>
   </section>`;
 }
 
-function healthCards(secondary = false) {
+function healthCards() {
   const h = data.health;
   const total = Math.round((h.sleepSeconds || 0) / 60);
   const sleepTime = has(h.sleepSeconds) ? `${Math.floor(total/60)}<small>小时</small> ${total%60}<small>分</small>` : "—";
@@ -200,10 +203,9 @@ function healthCards(secondary = false) {
     ["pink", "heart", "心率变异性", hrv, variation, spark("hrv", "心率变异性")],
     ["mint", "battery", "身体电量", battery, batteryNote, ring],
   ];
-  return `<section class="health-section ${secondary ? "secondary" : ""}" aria-labelledby="health-title">
+  return `<section class="health-section" aria-labelledby="health-title">
     <div class="section-heading"><h2 id="health-title">身体状态</h2>
-      <div class="sport-links"><button class="link-button" data-action="info">${icon("info")}指标说明</button>
-      <a class="link-button" href="#health">身体趋势 ${icon("right")}</a></div></div>
+      <a class="link-button" href="#health">身体趋势 ${icon("right")}</a></div>
     <div class="metrics">${cards.map(([tone, glyph, title, value, note, graphic]) => `
       <article class="card metric ${tone}"><h3 class="metric-label"><span class="metric-icon">${svg(glyph)}</span>${title}</h3>
         <p class="metric-reading">${value}</p><p class="metric-foot">${escapeHtml(note)}</p>
@@ -250,8 +252,10 @@ function paintSparks() {
 
 function trendWindow(range) {
   const remote = trendResponses.get(range);
-  return remote || {rows: data.timeline.slice(-Math.min(range,28)), grouping:"day",
-    analysis:data.healthTrends[range] || data.healthTrends[28], pending:range>7, ready:range===7};
+  if (remote) return remote;
+  const rows = data.timeline.slice(-Math.min(range,28));
+  return {rows, grouping:"day", analysis:data.healthTrends[range] || data.healthTrends[28],
+    fromDate:rows[0]?.date, toDate:rows.at(-1)?.date, pending:range>7, ready:range===7};
 }
 
 function trendNotice(window) {
@@ -275,14 +279,16 @@ function ensureTrend(range, force = false) {
   const source = trendSource;
   trendRequests.add(range);
   api(`/api/trends?period=${range}`).then(result => {
-    if (source === trendSource) trendResponses.set(range,result);
+    if (source !== trendSource) return;
+    trendResponses.set(range,result);
+    if (result.ready && existing?.pending && data.connected) refresh().catch(scheduleRefresh);
   }).catch(error => {
     if (source === trendSource) trendResponses.set(range,{...trendWindow(range),pending:false,error:error.message});
   }).finally(() => {
     if (source !== trendSource) return;
     trendRequests.delete(range);
     const page = currentView();
-    if ((["overview","trends"].includes(page) && localeRange === range) ||
+    if ((page === "trends" && localeRange === range) ||
         (page === "health" && paceSport.healthPeriod() === range)) render();
   });
 }
@@ -292,56 +298,129 @@ function periodLabel(row) {
   return short(row.date);
 }
 
-function controls(range, metric, expanded) {
-  return `<div class="chart-controls" aria-label="时间范围">${trendRanges.map(([n,label]) =>
-    `<button data-range="${n}" aria-pressed="${range===n}">${label}</button>`).join("")}</div>
-    ${expanded ? `<div class="chart-controls" aria-label="图表指标">
-    <button data-metric="minutes" aria-pressed="${metric==="minutes"}">时长</button>
-    <button data-metric="load" aria-pressed="${metric==="load"}">负荷</button></div>` : ""}`;
+function trainingNav(active) {
+  return `<nav class="training-nav" aria-label="训练页面">
+    <a href="#trends"${active==="trends"?' aria-current="page"':""}>统计</a>
+    <a href="#runs"${active==="runs"?' aria-current="page"':""}>跑步记录</a>
+  </nav>`;
 }
 
-function chart(expanded = false) {
-  const metric = expanded ? chartMetric : "minutes";
-  const unit = metric === "minutes" ? "分钟" : "负荷";
-  const window = trendWindow(localeRange);
-  const rows = window.rows;
-  const values = rows.map(row => row[metric]);
+function compactDuration(seconds) {
+  if (!has(seconds)) return "—";
+  const minutes = Math.round(seconds/60);
+  const hours = Math.floor(minutes/60);
+  return hours ? `${hours} 小时 ${minutes%60} 分` : `${minutes} 分钟`;
+}
+
+function runningVolume(compact = false) {
+  const periods = [["week","本周"],["month","本月"],["year","本年"]];
+  const rows = periods.slice(0, compact ? 2 : periods.length).map(([key,label]) => {
+    const stat = data.runningTotals[key];
+    const complete = stat.coveredDays === stat.days;
+    const hasDistance = has(stat.runMeters);
+    const countText = has(stat.runCount) ? `${stat.runCount} 次 · ${compactDuration(stat.runSeconds)}` : "等待同步";
+    const meters = hasDistance ? (stat.runMeters/1000).toLocaleString("zh-CN", {
+      minimumFractionDigits:1,maximumFractionDigits:1
+    }) : "—";
+    return `<div class="mileage-period" data-volume-period="${key}">
+      <dt>${label}<span class="mileage-dates">${short(stat.fromDate)}–${short(stat.toDate)}</span></dt>
+      <dd class="mileage-value">${meters}<small>公里</small></dd>
+      <dd class="mileage-info">${countText}</dd>
+      ${!complete && stat.coveredDays ? `<dd class="mileage-coverage">已同步 ${stat.coveredDays}/${stat.days} 天</dd>` : ""}
+      ${stat.missingRunDistance ? `<dd class="mileage-coverage">${stat.missingRunDistance} 次缺距离</dd>` : ""}
+    </div>`;
+  });
+  return `<section class="card mileage-card${compact?" compact":""}" aria-labelledby="mileage-title">
+    <div class="card-heading"><h2 id="mileage-title">跑量统计</h2>
+    ${compact?`<a class="link-button" href="#trends">查看趋势 ${icon("right")}</a>`:""}</div>
+    <dl class="mileage-grid">${rows.join("")}</dl>
+    ${compact?"":'<p class="small-print mileage-note">按自然周（周一开始）、自然月和自然年累计 Garmin 跑步活动。</p>'}
+  </section>`;
+}
+
+const trendMetrics = {
+  runMeters:{label:"跑量",title:"跑量趋势",unit:"公里",divisor:1000,count:"runCount",precision:1},
+  runSeconds:{label:"跑步时长",title:"跑步时长趋势",unit:"分钟",divisor:60,count:"runCount",precision:0},
+  minutes:{label:"总运动时长",title:"总运动时长趋势",unit:"分钟",divisor:1,count:"count",precision:0},
+  load:{label:"训练负荷",title:"Garmin 负荷趋势",unit:"负荷",divisor:1,count:"count",precision:0},
+};
+
+function chartValue(row, metric) {
+  return row.covered !== false && has(row[metric]) ? row[metric] / trendMetrics[metric].divisor : null;
+}
+
+function chartNumber(value, precision) {
+  return value.toLocaleString("zh-CN", {maximumFractionDigits:precision});
+}
+
+function axisStep(highest, distanceMetric) {
+  if (!distanceMetric) return Math.max(10, Math.ceil(highest / 30) * 10);
+  const third = Math.max(.5,highest/3);
+  const size = 10 ** Math.floor(Math.log10(third));
+  return ([1,2,5,10].find(factor=>factor*size>=third) || 10) * size;
+}
+
+function chart() {
+  const metric = chartMetric;
+  const config = trendMetrics[metric];
+  const period = trendWindow(localeRange);
+  const rows = period.rows;
+  const values = rows.map(row => chartValue(row,metric));
   const total = values.reduce((a,b) => a+(b ?? 0),0);
-  const highest = Math.max(...values.map(v => v ?? 0), 1);
-  const step = Math.max(10, Math.ceil(highest / 30) * 10);
+  const step = axisStep(Math.max(...values.map(v => v ?? 0),1),metric==="runMeters");
   const max = step * 3;
-  const partialLoad = metric === "load" && rows.some(row => row.partialLoad || (row.load === null && row.covered !== false));
-  const summary = values.every(val=>val===null) || (partialLoad && !total) ? "—" : total.toLocaleString("zh-CN");
+  const partial = metric === "load" && rows.some(r=>r.partialLoad || (r.load===null && r.covered!==false));
+  const missingDistance = metric === "runMeters" && rows.some(r=>r.missingRunDistance);
+  const summary = values.every(val=>val===null) || ((partial || missingDistance) && !total) ? "—" : chartNumber(total,config.precision);
   const selected = rows.find(row => row.date === selectedBar);
-  return `<section class="card chart-card ${expanded ? "expanded" : ""}" aria-labelledby="chart-title">
-      <div class="card-heading"><div><h2 id="chart-title">${expanded ? (metric === "load" ? "训练负荷" : "训练时长") : "训练趋势"}</h2></div>
-        <div class="chart-tools">${controls(localeRange,metric,expanded)}</div></div>
-      <p class="chart-summary"><strong>${summary}</strong><span>${metric === "minutes" ? "分钟 · 累计训练" : (partialLoad ? "已记录的 Garmin 负荷" : "累计 Garmin 负荷")}</span></p>
-      ${trendNotice(window)}
+  const count = rows.reduce((sum,row)=>sum+(row.covered===false?0:row[config.count]||0),0);
+  const unit = config.unit;
+  const totalCaption = metric === "load" ? "累计 Garmin 负荷" :
+    `${unit} · ${count} ${config.count==="runCount"?"次跑步":"项活动"}`;
+  const defaultDetail = partial ? "部分活动缺少 Garmin 负荷" :
+    missingDistance ? "部分跑步缺距离，跑量按已记录距离累计" : "点击柱形查看该时段";
+  return `<section class="card chart-card expanded training-trend" aria-labelledby="chart-title">
+      <div class="card-heading">
+        <div><h2 id="chart-title">${config.title}</h2><p class="subhead">按所选时间窗口汇总</p></div>
+        <div class="chart-controls" aria-label="趋势时间范围">${trendRanges.map(([n,label]) =>
+          `<button data-range="${n}" aria-pressed="${localeRange===n}">${label}</button>`).join("")}</div>
+      </div>
+      <div class="training-metrics" role="group" aria-label="图表指标">
+        ${Object.entries(trendMetrics).map(([key,item]) =>
+         `<button data-metric="${key}" aria-pressed="${key===metric}">${item.label}</button>`).join("")}
+      </div>
+      <p class="chart-summary"><strong>${summary}</strong><span>${totalCaption}</span></p>
+      ${trendNotice(period)}
       <div class="chart">
-        <div class="chart-scale" aria-hidden="true">${[0,1,2,3].map(i => `<span style="top:${(3-i)*100/3}%">${step*i}</span>`).join("")}</div>
-        <div class="plot"><div class="bars ${rows.length>17?"dense":""}" style="--count:${rows.length}">${rows.map(row => {
-          const val = row[metric];
+        <div class="chart-scale" aria-hidden="true">${[0,1,2,3].map(i =>
+          `<span style="top:${(3-i)*100/3}%">${chartNumber(step*i,1)}</span>`).join("")}</div>
+        <div class="plot"><div class="bars ${rows.length>17?"dense":""}" style="--count:${rows.length}">${rows.map((row,i) => {
+          const val = values[i];
           const now = row.date === data.date;
-          const label = `${periodLabel(row)}，${val === null ? "暂无记录" : val + " " + unit}`;
+          const label = chartDetail(row,metric);
           return `<div class="bar-wrap"><button class="bar ${now?"now":""} ${val===null?"missing":""} ${row.date===selectedBar?"selected":""}"
           style="--height:${100*(val || 0)/max}%" data-bar="${row.date}" aria-label="${label}" title="${label}"></button></div>`;
         }).join("")}</div></div>
         <div class="chart-days" style="--count:${rows.length}" aria-hidden="true">${rows.map((row,i) => {
           const now = row.date === data.date;
           const display = localeRange === 7 || now || i % Math.max(1,Math.ceil(rows.length/6)) === 0;
-          return `<span class="${now?"now":""}">${display ? (localeRange===7 ? (now ? "今天" : weekday(row.date).replace("星期","周")) : window.grouping==="month" ? dateObj(row.date).getUTCMonth()+1+"月" : short(row.date)) : ""}</span>`;
+          const label = period.grouping==="month" ? dateObj(row.date).getUTCMonth()+1+"月" : short(row.date);
+          return `<span class="${now?"now":""}">${display ? (localeRange===7 && now ? "今天" : label) : ""}</span>`;
         }).join("")}</div>
       </div>
-      <p class="chart-detail" id="chart-detail">${selected ? chartDetail(selected,metric) : (partialLoad ? "部分活动没有 Garmin 负荷记录" : "")}</p>
+      <p class="chart-detail" id="chart-detail" aria-live="polite">${selected ? chartDetail(selected,metric) : defaultDetail}</p>
     </section>`;
 }
 
 function chartDetail(row, metric) {
-  if (row[metric] === null) return `${periodLabel(row)} · ${row.covered === false ? "暂无同步记录" : "暂无此指标"}`;
-  const unit = metric === "minutes" ? "分钟" : "负荷";
-  return `${periodLabel(row)} · ${row[metric]} ${unit} · ${row.count} 项活动`;
+  const reading = chartValue(row,metric);
+  if (reading === null) return `${periodLabel(row)} · ${row.covered === false ? "暂无同步记录" : "暂无此指标"}`;
+  const config = trendMetrics[metric];
+  const count = row[config.count];
+  const summaryUnit = config.count === "runCount" ? "次跑步" : "项活动";
+  return `${periodLabel(row)} · ${chartNumber(reading,config.precision)} ${config.unit} · ${count} ${summaryUnit}`;
 }
+
 
 function planIcon(kind) {
   const [color, glyph] = {easy:["lavender","run"], rest:["mint","leaf"],
@@ -349,15 +428,13 @@ function planIcon(kind) {
   return `<span class="plan-icon ${color}">${svg(glyph)}</span>`;
 }
 
-function planCard(full = false) {
-  return `<section class="card plan-card ${full ? "week-plan" : ""}" aria-labelledby="plan-title">
-    <div class="card-heading"><h2 id="plan-title">${full ? "接下来 7 天" : "训练计划"}</h2>
-     ${full ? '<button class="link-button" data-action="settings">调整目标</button>' :
-       `<a class="link-button" href="#plan">查看全部 ${icon("right")}</a>`}</div>
-    <div class="plan-list">${data.plan.slice(0,full ? 7 : 3).map((item,i) =>
+function planCard() {
+  return `<section class="card plan-card week-plan" aria-labelledby="plan-title">
+    <div class="card-heading"><h2 id="plan-title">接下来 7 天</h2></div>
+    <div class="plan-list">${data.plan.slice(0,7).map((item,i) =>
       `<button class="plan-row" data-day="${i}">${planIcon(item.kind)}
       <span><span class="plan-name">${escapeHtml(item.name)}</span><span class="plan-date">
-        ${i===0?"今天":i===1?"明天":weekday(item.date)} · ${full?short(item.date):escapeHtml(item.tag)}</span></span>
+        ${i===0?"今天":i===1?"明天":weekday(item.date)} · ${short(item.date)}</span></span>
       <span class="plan-duration">${item.minutes ? `${item.minutes} 分钟` : "休息"}</span>${icon("right")}</button>`).join("")}</div>
     </section>`;
 }
@@ -366,7 +443,7 @@ function goalCard() {
   const goal = data.settings.goal;
   const elapsed = data.timeline.slice(-7).reduce((sum,row) => sum + row.minutes, 0);
   const width = Math.min(100, 100*elapsed/goal);
-  return `<section class="card goal-card"><div class="card-heading"><h2>每周训练目标</h2>
+  return `<section class="card goal-card"><div class="card-heading"><h2>运动时长目标</h2>
     <button class="link-button" data-action="settings">编辑</button></div>
     <p class="goal-value">${elapsed}<small> / ${goal} 分钟</small></p>
     <div class="goal-track" role="progressbar" aria-label="最近 7 天训练目标" aria-valuemin="0" aria-valuemax="${goal}"
@@ -375,7 +452,8 @@ function goalCard() {
 }
 
 function activityCard() {
-  return `<section class="card activity-card"><div class="card-heading"><h2>最近活动</h2></div>
+  return `<details class="card activity-card all-activities" id="all-activities"${allActivitiesOpen?" open":""}>
+    <summary>最近全部运动 ${icon("right")}</summary>
     ${data.activities.length ? data.activities.slice(0,7).map(item => {
       const href = paceSport.activityHref(item);
       return `<${href ? `a class="activity-row" href="${href}"` : 'div class="activity-row"'}>
@@ -383,7 +461,7 @@ function activityCard() {
       <span class="plan-duration">${has(item.seconds) ? Math.round(item.seconds/60) + " 分钟" : "—"}
       ${has(item.meters) && item.meters > 0 ? " · " + (item.meters/1000).toFixed(1) + " 公里" : ""}</span>
     </${href ? "a" : "div"}>`;
-    }).join("") : '<p class="empty-state">过去 28 天还没有同步到活动。</p>'}</section>`;
+    }).join("") : '<p class="empty-state">过去 28 天还没有同步到活动。</p>'}</details>`;
 }
 
 function openDialog(title, content) {
@@ -548,12 +626,11 @@ document.addEventListener("click", event => {
     $(".bar.selected")?.classList.remove("selected");
     control.classList.add("selected");
     const row = trendWindow(localeRange).rows.find(item => item.date === selectedBar);
-    $("#chart-detail").textContent = chartDetail(row,currentView()==="trends"?chartMetric:"minutes");
+    $("#chart-detail").textContent = chartDetail(row,chartMetric);
     return;
   }
   switch (control.dataset.action) {
     case "close": closeDialog(); break;
-    case "today-plan": location.hash = "plan"; break;
     case "info": metricDialog(); break;
     case "settings": settingsDialog(); break;
     case "connection": connectionDialog(); break;
@@ -593,11 +670,19 @@ document.addEventListener("submit", event => {
   }
 });
 
-window.addEventListener("hashchange", () => {
+document.addEventListener("toggle", event => {
+  if (event.target.id === "all-activities" && event.target.isConnected) allActivitiesOpen = event.target.open;
+}, true);
+
+window.addEventListener("hashchange", event => {
   if (!data) return;
+  const previous = new URL(event.oldURL).hash;
+  const next = location.hash;
+  if (previous === "#runs" && /^#runs\/\d+$/.test(next)) runningListScroll = window.scrollY;
   selectedBar = undefined;
   render();
-  window.scrollTo(0,0);
+  const returning = /^#runs\/\d+$/.test(previous) && next === "#runs";
+  window.scrollTo(0, returning ? runningListScroll : 0);
 });
 window.addEventListener("resize", () => { if (data) { paintSparks(); paceSport.paint(); } });
 document.addEventListener("visibilitychange", () => {

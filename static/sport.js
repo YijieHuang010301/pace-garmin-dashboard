@@ -120,10 +120,10 @@ const paceSport = (() => {
   }
 
   function recent() {
-    const rows = data.activities.filter(isRun).slice(0,3);
+    const rows = data.activities.filter(isRun).slice(0,1);
     if (!rows.length) return "";
-    return `<section class="card sport-card sport-recent">${header("近期跑步",
-      `<a class="link-button" href="#runs">全部跑步 ${icon("right")}</a>`)}
+    return `<section class="card sport-card sport-recent">${header("最近一次跑步",
+      `<a class="link-button" href="#runs">跑步记录 ${icon("right")}</a>`)}
       ${rows.map(listRow).join("")}</section>`;
   }
 
@@ -309,8 +309,8 @@ const paceSport = (() => {
     const back = `<a class="link-button sport-back" href="#runs">← 全部跑步记录</a>`;
     if (!reviews.has(id)) {
       const error = errors.get("run:"+id);
-      return `${back}<section class="card sport-card">${header("跑步复盘")}
-        ${empty(error || "正在读取跑步摘要和 FIT 曲线…")}
+      return `${back}<section class="card sport-card">
+        <p class="empty-state" role="status">${escapeHtml(error || "正在读取跑步摘要和 FIT 曲线…")}</p>
         ${error?'<button class="button" data-sport="retry-run">重试</button>':""}</section>`;
     }
     const run = reviews.get(id);
@@ -390,7 +390,7 @@ const paceSport = (() => {
       <div class="sport-stat-grid health-quick">${quick.join("")}</div>
       <section class="card sport-card sport-insight">${header(escapeHtml(analysis.context))}
       <ul>${analysis.signals.map(x=>`<li>${escapeHtml(x)}</li>`).join("")}</ul></section>
-      <section class="card sport-card">${header(labels[0] + "趋势")}
+      <section class="card sport-card">${header(labels[0] + "趋势",`<button class="link-button" data-action="info">${icon("info")}指标说明</button>`)}
       ${toggle(Object.entries(healthMetrics).map(([key,l])=>[key,l[0]]),metric,"health-metric")}
       ${lineChart("health",lines,metric,labels,{labels,baseline:analysis.metrics[metric]?.baseline})}
       ${healthCompare(analysis,metric)}</section>
@@ -681,7 +681,7 @@ const paceSport = (() => {
       ${header("设定跑步目标", '<button class="button primary" data-sport="goal-edit">设定目标</button>')}
       <p>按比赛日期、距离和近期成绩生成周期课表。</p>
       <button class="link-button plan-catalog-link" data-sport="interval-jump">查看间歇课表库 ${icon("right")}</button>
-      </section><div class="secondary-grid">${planCard(true)}${goalCard()}</div>${intervalPanel()}`;
+      </section><div class="secondary-grid">${planCard()}${goalCard()}</div>${intervalPanel()}`;
     const key = String(selectedWeek ?? "current");
     const payload = plans.get(key);
     if (!payload?.week) {

@@ -5,6 +5,7 @@ from statistics import mean, median
 
 from health_analysis import trends as health_trends
 from planning import trend
+from running_stats import RUN_TOTAL_FIELDS, synced
 
 
 PERIODS = (7, 30, 90, 365)
@@ -16,7 +17,7 @@ STAGES = ("deep", "light", "rem", "awake")
 
 
 def archive_records(older, recent, today):
-    cutoff = (today - timedelta(days=364)).isoformat()
+    cutoff = (today - timedelta(days=365)).isoformat()
     days = {day: row for source in (older, recent) for day, row in source.get("days", {}).items()
             if day >= cutoff}
     by_id = {item["id"]: item for source in (older, recent) for item in source.get("activities", [])
@@ -29,10 +30,11 @@ def archive_records(older, recent, today):
 def period_rows(today, days, activities, period, coverage):
     daily = trend(today, days, activities, period)
     for row in daily:
-        known = any(first <= row["date"] <= last for first, last in coverage)
+        known = synced(row["date"], coverage)
         row["covered"] = known
         if not known:
             row.update(minutes=None, load=None, count=None)
+            row.update(dict.fromkeys(RUN_TOTAL_FIELDS))
     analysis = health_trends(daily, period)
     grouping = "day" if period <= 30 else "week" if period == 90 else "month"
     if grouping == "day":
@@ -48,9 +50,11 @@ def period_rows(today, days, activities, period, coverage):
         recorded = [row for row in items if row["covered"]]
         mapped = {"start": items[0]["date"], "date": items[-1]["date"], "covered": bool(recorded),
                   "days": len(items), "coverageDays": len(recorded)}
-        for metric in ("minutes", "load", "count"):
+        for metric in ("minutes", "load", "count", *RUN_TOTAL_FIELDS, "missingRunDistance"):
             values = [row[metric] for row in recorded if row[metric] is not None]
             mapped[metric] = sum(values) if values else None
+        if mapped["runCount"] and mapped["missingRunDistance"] == mapped["runCount"]:
+            mapped["runMeters"] = None
         mapped["partialLoad"] = any(row["load"] is None for row in recorded)
         for field in HEALTH_FIELDS:
             values = [row[field] for row in items if row.get(field) is not None]

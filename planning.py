@@ -3,6 +3,8 @@ from collections import defaultdict
 from datetime import timedelta
 from statistics import median
 
+from running_stats import run_totals
+
 
 def back(today, count):
     return [today - timedelta(days=offset) for offset in range(count - 1, -1, -1)]
@@ -59,6 +61,7 @@ def trend(today, days, activities, count=28):
         result.append({
             "date": key, "minutes": round(sum(times) / 60), "count": len(daily),
             "load": round(sum(loads)) if loads else (None if daily else 0),
+            **run_totals(daily),
             **days.get(key, {}),
         })
     return result
