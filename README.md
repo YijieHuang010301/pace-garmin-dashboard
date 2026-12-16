@@ -44,6 +44,12 @@ PACE_TRUST_PRIVATE_PROXY=1 gunicorn --bind 0.0.0.0:3000 --workers 1 --threads 8 
 
 默认的数据目录为 `private/`，可通过 `PACE_DATA_DIR` 指定目录。保存的连接信息、同步设置和健康记录经过加密。本机生成的加密密钥默认保存在同一私密目录，也可以通过 `PACE_ENCRYPTION_KEY` 从运行环境的密钥管理服务提供。备份或迁移时需同时保留加密密钥和数据文件。源代码仓库应排除密钥和健康数据。
 
+### 常驻托管
+
+`render.yaml` 配置了 Render 新加坡的付费常驻 Web 服务、1 GB 持久磁盘和一个 Gunicorn worker。在 Render 创建 Blueprint 时选择本仓库的 `main` 分支，检查费用后再确认创建。服务会随 `main` 的更新自动部署，磁盘会保留现有数据。Render 为服务提供 HTTPS，并在首次创建时生成 `PACE_ACCESS_PASSWORD`。从服务的 Environment 页面取得密码后，以用户名 `pace` 登录看板。公开的 `/healthz` 仅返回固定的服务状态。
+
+迁移现有安装时，通过主机的私有通道备份并恢复 `state.enc` 及对应的 `storage.key`（或配置原 `PACE_ENCRYPTION_KEY`），在目标服务停止写入时恢复到 `PACE_DATA_DIR`，再重启并验证同步。全新安装可通过看板重新连接 Garmin。
+
 手机浏览器可直接打开看板，支持通过浏览器菜单添加到主屏幕。
 
 [Garmin Personal API 文档](https://developer.garmin.com/gc-developer-program/personal/personal-api/)

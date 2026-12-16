@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: pace-garmin-dashboard
+    runtime: python
+    plan: starter
+    region: singapore
+    numInstances: 1
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 8 app:app
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    disk:
+      name: pace-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.14
+      - key: PACE_DATA_DIR
+        value: /var/data/pace
+      - key: PACE_ACCESS_PASSWORD
+        generateValue: true

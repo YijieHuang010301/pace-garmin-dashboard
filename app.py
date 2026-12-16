@@ -90,6 +90,8 @@ def commit(**changes):
 
 @app.before_request
 def authorize():
+    if request.endpoint == "health_check":
+        return
     if ACCESS_PASSWORD:
         auth = request.authorization
         if not auth or auth.type != "basic" or not hmac.compare_digest(
@@ -226,6 +228,11 @@ def auto_loop():
                         start_sync()
         except Exception as error:
             app.logger.error("Garmin scheduler failed (%s)", type(error).__name__)
+
+
+@app.get("/healthz")
+def health_check():
+    return "ok\n", 200, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}
 
 
 @app.get("/")
