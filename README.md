@@ -58,7 +58,7 @@ PACE_TRUST_PRIVATE_PROXY=1 gunicorn --bind 0.0.0.0:3000 --workers 1 --threads 8 
 
 1. 在微信公众平台注册小程序并取得 AppID。开通符合所选服务类目的账号，准备符合微信要求的 HTTPS 请求域名，按平台要求完成备案和用户隐私保护指引。
 2. 在常驻后端配置 `PACE_ACCESS_PASSWORD`、`PACE_WECHAT_APP_ID` 和 `PACE_WECHAT_APP_SECRET`。服务器首次认领时还需 `PACE_WECHAT_ENROLLMENT_CODE`，可用 `openssl rand -hex 24` 生成。绑定成功后可以从服务器配置中移除此码。凭证只存后端密钥配置或私有环境变量。后端保持一个 Gunicorn worker、持久化 `PACE_DATA_DIR` 和 HTTPS。将后端域名添加至小程序的 request 合法域名。
-3. 在仓库根目录运行 `node miniprogram/prepare.mjs`，从网页共用代码生成间歇课表模块。在 `miniprogram/config.js` 填写后端 HTTPS 地址，在微信开发者工具导入 `miniprogram/` 并选择自己的 AppID。仓库里的 `touristappid` 用于导入项目，正式微信登录需要真实 AppID。
+3. 在仓库根目录运行 `node miniprogram/prepare.mjs`，从网页共用代码生成间歇课表模块。在 `miniprogram/config.js` 填写后端 HTTPS 地址，再在微信开发者工具导入 `miniprogram/`。项目配置使用 Pace 的公开 AppID，后端的 `PACE_WECHAT_APP_ID` 应使用同一个值。
 4. 在微信开发者工具和真机打开小程序，用绑定码登录，连接 Garmin，核验每日同步、全年趋势、跑步详情和比赛课表。在微信公众平台上传体验版，完成隐私、类目和审核后发布。
 
 [微信公众平台](https://mp.weixin.qq.com/) · [网络配置](https://developers.weixin.qq.com/miniprogram/dev/framework/ability/network.html) · [用户隐私保护](https://developers.weixin.qq.com/miniprogram/dev/framework/user-privacy/)
