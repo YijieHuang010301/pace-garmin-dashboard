@@ -18,8 +18,9 @@ import requests
 
 from garmin import GarminError, REGIONS, clear_token, fetch_snapshot, fetch_trend_history, list_runs, number, run_detail, running
 from health_analysis import trends as health_trends
+from performance import recent_records, rolling_reference
 from planning import demo, training_plan, trend
-from race_plan import apply_goal_to_overview, build_week, current_week, goal_inputs, goal_summary, iso, week_meta
+from race_plan import apply_goal_to_overview, build_week, current_week, goal_inputs, goal_summary, iso, refresh_benchmark, week_meta
 from run_analysis import demo_review, review
 from running_stats import calendar_totals, synced
 from training_metrics import activity_readings, display_metrics
@@ -195,6 +196,8 @@ def execute_sync(candidate, candidate_zone, start):
             snapshot = {"days": days, "activities": activities,
                         "start": (today - timedelta(days=27)).isoformat(), "end": today.isoformat(),
                         "runningZones": previous.get("runningZones") if zones is None else zones,
+                        "performanceRecords": list(recent_records(today, previous.get("performanceRecords", []),
+                                                                 previous.get("activities", []), activities)),
                         "trainingReadings": activity_readings(activities, previous.get("trainingReadings"))}
             history = STATE["trendHistory"] if STATE["connection"] == connection else None
             if history and date.fromisoformat(history["end"]) + timedelta(days=1) >= date.fromisoformat(snapshot["start"]):
@@ -343,7 +346,8 @@ def dashboard_state():
         day["covered"] = synced(day["date"], coverage)
     latest = days.get(today.isoformat(), {})
     plan = training_plan(today, latest, calendar, activities, settings["goal"], settings["focus"])
-    race_goal = state.get("raceGoal")
+    reference = performance_reference(today, snapshot, history if connected else None)
+    race_goal = refresh_benchmark(state.get("raceGoal"), reference)
     plan = apply_goal_to_overview(race_goal, today, activities, plan)
     if "csrf" not in session:
         session["csrf"] = secrets.token_urlsafe(32)
@@ -354,7 +358,8 @@ def dashboard_state():
         plan=plan, activities=activities[:20], followsBrowserZone=follows_browser_zone,
         raceGoal=goal_summary(race_goal) if race_goal else None,
         healthTrends={period: health_trends(calendar, period) for period in (7, 28)},
-        trainingMetrics=display_metrics(snapshot, activities, state["manualThreshold"], race_goal, not connected),
+        trainingMetrics=display_metrics(snapshot, activities, state["manualThreshold"], race_goal,
+                                        not connected, today, reference),
         runningTotals=calendar_totals(today, records, coverage),
         yearTrendCached=not connected or not uncovered_ranges(today - timedelta(days=364), today, coverage),
     )
@@ -368,6 +373,13 @@ def activity_snapshot():
     today = local_now(zone).date()
     activities = snapshot.get("activities", []) if connection else demo(today)[1]
     return connection, today, activities
+
+
+def performance_reference(today, snapshot, history):
+    snapshot = snapshot or {}
+    records = recent_records(today, (history or {}).get("activities", []),
+                             snapshot.get("performanceRecords", []), snapshot.get("activities", []))
+    return rolling_reference(today, records)
 
 
 def snapshot_range(snapshot, today):
@@ -555,11 +567,15 @@ def save_threshold_reference():
 
 @app.get("/api/race-plan")
 def running_plan():
-    _, today, activities = activity_snapshot()
     with LOCK:
         goal = STATE["raceGoal"]
+        snapshot = STATE["snapshot"]
+        history = STATE["trendHistory"]
+        today = local_now(STATE["settings"]["timezone"]).date()
     if not goal:
         return jsonify(goal=None)
+    activities = (snapshot or {}).get("activities", []) if snapshot else demo(today)[1]
+    goal = refresh_benchmark(goal, performance_reference(today, snapshot, history))
     weeks = week_meta(goal)
     current = current_week(goal, today)
     index = request.args.get("week", current, type=int)

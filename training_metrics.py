@@ -1,6 +1,8 @@
 """Garmin running references with explicit provenance and unit conversion."""
+from datetime import date
+
 from garmin import number, rows, running
-from race_plan import threshold_equivalent_pace
+from performance import REFERENCE_DAYS, threshold_equivalent_pace
 
 
 ZONE_FLOORS = tuple(f"zone{i}Floor" for i in range(1, 6))
@@ -52,7 +54,7 @@ def activity_readings(activities, previous=None):
     return latest
 
 
-def display_metrics(snapshot, activities, manual, goal, demo):
+def display_metrics(snapshot, activities, manual, goal, demo, today, reference):
     last_known = (snapshot or {}).get("trainingReadings")
     readings = activity_readings(activities, last_known)
     zone_data = DEMO_ZONES if demo else (snapshot or {}).get("runningZones")
@@ -66,19 +68,18 @@ def display_metrics(snapshot, activities, manual, goal, demo):
     for field in ("thresholdPace", "thresholdHR"):
         if manual.get(field) is not None:
             readings[field] = {"value": manual[field], "date": manual.get("date"), "source": "manual"}
-    if not readings.get("thresholdPace"):
-        benchmark = (goal or {}).get("benchmark")
-        if not benchmark:
-            splits = [a for a in activities if running(a.get("type")) and a.get("best5k")]
-            if splits:
-                best = min(splits, key=lambda a: a["best5k"])
-                benchmark = {"source": "recent", "date": best["date"], "meters": 5000, "seconds": best["best5k"]}
-        if benchmark:
-            # Use the same 60-minute equivalent reference as the race plan.
-            readings["thresholdPace"] = {
-                "value": round(threshold_equivalent_pace(benchmark)), "date": benchmark.get("date"),
-                "source": "estimate_split" if benchmark["source"] == "recent" else "estimate_benchmark",
-            }
+    pace = readings.get("thresholdPace")
+    if pace and pace["source"] == "garmin_activity":
+        age = (today - date.fromisoformat(pace["date"])).days
+        if age >= REFERENCE_DAYS:
+            readings["thresholdPace"] = {**pace, "source": "garmin_old"}
+    benchmark = (goal or {}).get("benchmark")
+    estimate = ({"value": reference["pace"], **reference} if reference else
+                {"value": round(threshold_equivalent_pace(benchmark)), "source": "estimate_benchmark"}
+                if benchmark and benchmark["source"] == "manual" else None)
+    if estimate and estimate.get("trainingReady", True) and (not pace or readings["thresholdPace"]["source"] == "garmin_old"):
+        readings["thresholdPace"] = estimate
     running_meters = sum(a.get("meters") or 0 for a in activities if running(a.get("type")))
-    return {"readings": readings, "zones": profile, "manual": manual,
+    return {"readings": readings, "zones": profile, "manual": manual, "paceEstimate": estimate,
+            "referenceDays": REFERENCE_DAYS,
             "recentWeeklyKm": round(running_meters / 4000, 1) if running_meters else None}

@@ -198,78 +198,153 @@ def series(points):
         for bucket in buckets.values()]
 
 
+def pace_text(seconds):
+    pace = round(seconds)
+    return f"{pace // 60}:{pace % 60:02}"
+
+
+def split_halves(splits):
+    complete = [row for row in splits if row["meters"] >= 995 and row["pace"]]
+    half = len(complete) // 2
+    return complete, complete[:half], complete[-half:] if half else []
+
+
 def splits_note(splits, elevation_gain, total_meters):
-    km = [x for x in splits if x["meters"] >= 995 and x["pace"]]
+    km, first, second = split_halves(splits)
     if len(km) < 2:
         return []
-    fastest = min(km, key=lambda x: x["pace"])
-    index = splits.index(fastest) + 1
-    pace = f"{fastest['pace'] // 60}:{fastest['pace'] % 60:02}"
-    notes = [f"最快完整公里是第 {index} 公里，配速 {pace}/公里。"]
-    equal = len(km) // 2
-    first, second = km[:equal], km[-equal:]
-    before, after = mean(x["pace"] for x in first), mean(x["pace"] for x in second)
-    delta = round(abs(after - before))
-    if delta >= 3:
-        trend = "快" if after < before else "慢"
-        notes.append(f"前后等长分段对比，后段平均每公里{trend}约 {delta} 秒。")
-    else:
-        notes.append("前后等长分段的平均配速相近。")
-    cadence_groups = [[x["cadence"] for x in group if x["cadence"] is not None] for group in (first, second)]
-    if all(cadence_groups):
-        change = round(mean(cadence_groups[1]) - mean(cadence_groups[0]))
-        if abs(change) >= 3:
-            notes.append(f"后段平均步频比前段{'高' if change > 0 else '低'} {abs(change)} 步/分。可与分段配速一起看。")
+    before, after = (mean(row["pace"] for row in part) for part in (first, second))
+    delta = round(after - before)
+    split_count = len(first)
+    detail = f"前后各取 {split_count} 个完整公里，均配分别是 {pace_text(before)} 和 {pace_text(after)}/公里"
+    direction = f"，后段每公里{'快' if delta < 0 else '慢'} {abs(delta)} 秒" if abs(delta) >= 3 else "，节奏接近"
+    fastest_index, fastest = min(
+        ((i, row) for i, row in enumerate(splits, 1) if row["meters"] >= 995 and row["pace"]),
+        key=lambda item: item[1]["pace"],
+    )
+    notes = [detail + direction + "。", f"最快的是第 {fastest_index} 公里（{pace_text(fastest['pace'])}/公里）。"]
+    for field, caption, unit, minimum in (
+        ("hr", "心率", " bpm", 4), ("cadence", "步频", " 步/分", 3),
+    ):
+        groups = [[row[field] for row in part if row.get(field) is not None] for part in (first, second)]
+        if all(len(group) >= max(2, split_count * .75) for group in groups):
+            early, late = (round(mean(group)) for group in groups)
+            if abs(late - early) >= minimum:
+                notes.append(f"在这两段里，平均{caption}从 {early} 到 {late}{unit}。")
     drift_rows = km[1:]
     if (len(drift_rows) >= 4 and sum(x["seconds"] for x in drift_rows) >= 2100 and
             elevation_gain is not None and total_meters and elevation_gain / total_meters <= .012 and
             pstdev(x["pace"] for x in drift_rows) / mean(x["pace"] for x in drift_rows) <= .08):
-        parts = [drift_rows[:len(drift_rows)//2], drift_rows[len(drift_rows)//2:]]
+        half = len(drift_rows) // 2
+        parts = (drift_rows[:half], drift_rows[-half:])
         if all(x["hr"] for x in drift_rows):
             paces = [mean(x["pace"] for x in part) for part in parts]
             if abs(paces[1] / paces[0] - 1) <= .06:
                 hearts = [mean(x["hr"] for x in part) for part in parts]
-                change = round((1 - paces[0] * hearts[0] / (paces[1] * hearts[1])) * 100, 1)
-                notes.append(f"去掉首公里后，前后段配速接近，后段速度／心率比变化 {-change:+.1f}%。可结合气温、坡度和补给复盘。")
+                change = round((paces[0] * hearts[0] / (paces[1] * hearts[1]) - 1) * 100, 1)
+                notes.append(f"去掉首公里后，前后段配速接近，后段速度／心率比变化 {change:+.1f}%。")
     return notes
 
 
-def coaching(splits, laps, zones, duration, effect, label=""):
-    """Turn observed session execution into short, conditional coaching advice."""
-    label = str(label or "").upper()
+def interval_laps(laps):
+    """Identify repeated work laps only when slower or shorter recovery laps separate them."""
+    for i, anchor in enumerate(laps[:-4]):
+        distance, pace = anchor["meters"], anchor["pace"]
+        if not 180 <= distance <= 3000 or not pace:
+            continue
+        work = [anchor]
+        for index in range(i + 2, len(laps), 2):
+            recovery, lap = laps[index - 1:index + 1]
+            if (not lap["pace"] or abs(lap["meters"] / distance - 1) > .12 or
+                    not (recovery["meters"] < .7 * distance or (recovery["pace"] or 0) > pace * 1.15)):
+                break
+            work.append(lap)
+        if len(work) >= 3:
+            return work
+    return []
+
+
+def coaching(splits, laps, zones, duration, effect, label="", elevation_gain=None, distance=None, average_hr=None):
+    """Describe execution, then prescribe one useful adjustment for the observed pattern."""
     measured = sum(row["seconds"] for row in zones)
     reliable_hr = bool(duration and measured >= max(180, duration * .65))
-    lower = sum(row["seconds"] for row in zones if row["name"] in {"低于 Z1", "Z1", "Z2"})
-    higher = sum(row["seconds"] for row in zones if row["name"] in {"Z4", "Z5"})
-    quality_label = any(word in label for word in ("THRESHOLD", "VO2", "SPRINT", "ANAEROBIC", "TEMPO"))
-    if quality_label or (effect or 0) >= 4 or reliable_hr and higher / measured >= .20:
-        intensity = "把它计入本周质量课。到下一次质量训练之间，可以安排轻松跑或休息。"
-    elif reliable_hr and lower / measured >= .70:
-        intensity = ("有氧长跑可以继续用能交谈的强度完成，坡段优先守住用力感。" if duration >= 4200 else
-                     "如果原目标是轻松跑，这次的强度分布与目标一致。下次可以延续这种用力感，让配速随地形变化。")
-    elif reliable_hr:
-        intensity = "下次先定这堂课的目的。恢复日把用力控制在能交谈的水平，质量课则用主训练段来评估强度。"
-    else:
-        intensity = "这次可先用分段和主观用力复盘。记录训练结束时的 RPE，有助于区分轻松跑与质量课。"
+    high = sum(row["seconds"] for row in zones if row["name"] in {"Z4", "Z5"})
+    low = sum(row["seconds"] for row in zones if row["name"] in {"低于 Z1", "Z1", "Z2"})
+    hard_label = any(key in str(label or "").upper() for key in ("THRESHOLD", "VO2", "SPRINT", "ANAEROBIC", "TEMPO"))
+    hard_session = hard_label or (effect or 0) >= 4 or reliable_hr and high / measured >= .20
+    hilly = distance and elevation_gain is not None and elevation_gain / distance > .012
+    terrain = "坡度变化大的路段优先看用力感。" if hilly else ""
+    complete, first, last = split_halves(splits)
+    repeats = interval_laps(laps)
+    if repeats:
+        early = mean(row["pace"] for row in repeats[:2])
+        late = mean(row["pace"] for row in repeats[-2:])
+        change = round(late - early)
+        direction = f"最后两组每公里慢了 {change} 秒" if change > 0 else (
+            f"最后两组每公里快了 {-change} 秒" if change < 0 else "头尾两组均配一致")
+        action = ("下次用前两组慢 5–10 秒/公里的方式开场，原样保留组间恢复。观察最后两组能否回到前段配速。"
+                  if change >= 8 else
+                  "下次先复刻组数和恢复时长，把每组用力感控制在同一水平。末组仍可控时，再考虑增加一组。")
+        return [{"title": "主训练执行", "text": f"记录里能分出 {len(repeats)} 组约 {round(repeats[0]['meters'])} 米的工作段，{direction}。"},
+                {"title": "下一次间歇", "text": action + terrain}]
 
-    complete = [row for row in splits if row["meters"] >= 995 and row["pace"]]
-    if quality_label and len(laps) >= 3:
-        execution = "复盘时把热身和组间慢跑分开看。对照同距离工作圈，检查最后两组是否还能守住用力感和动作。"
-    elif len(complete) >= 4:
-        half = len(complete) // 2
-        first, last = complete[:half], complete[-half:]
-        early, late = (mean(row["pace"] for row in group) for group in (first, last))
-        if late > early * 1.05:
-            execution = "如果原计划是匀速跑，而且后段坡度相近，下次开跑前 1–2 公里可收一点，进入节奏后再提速。"
-        elif late < early * .95:
-            execution = "后段提速可以留作渐进跑的做法。如果是恢复课，后程也尽量维持原定的轻松强度。"
-        else:
-            execution = "匀速训练可以沿用这次的节奏，下一次试着把注意力放在相似配速下的心率和呼吸是否更轻松。"
-    elif len(laps) >= 3:
-        execution = "若有分组训练，手动计圈把热身、工作组和恢复分开，下一次就能逐组核对执行质量。"
+    if len(complete) >= 4:
+        early, late = (mean(row["pace"] for row in part) for part in (first, last))
+        difference = round(late - early)
+        meaningful = max(8, early * .04)
+        if difference <= -meaningful:
+            faster = sum(row["pace"] <= early - meaningful for row in last)
+            if faster >= 2 and faster >= len(last) / 2:
+                description = f"后段有 {faster} 个完整公里都明显快过前段均配，提速贯穿了后半程的一大部分。"
+                action = ("如果这是渐进跑，下次可以把最后 10–15 分钟跑在 RPE 6–7（满分 10），"
+                          "留一点余力，不额外冲最后一公里。若今天原定轻松跑，下次用能完整说一句话的呼吸守住后程。")
+            else:
+                description = "快段集中在少数几个公里，全程均配会把这些变化摊平。"
+                action = ("下次若想练渐进，把提速摊在最后 10–15 分钟，每几分钟小幅加一点；"
+                          "若是轻松跑，收尾保持能交谈。")
+            if reliable_hr:
+                if high / measured >= .15:
+                    description += f"有效心率里约有 {high / measured:.0%} 在 Z4–Z5，这趟的快段有一定负担。"
+                else:
+                    zone = max(zones, key=lambda item: item["seconds"])
+                    description += f"整趟有效心率以 {zone['name']} 为主；评估快段要单看后程，别用全程分布给快段定强度。"
+            return [{"title": "这趟怎么跑出来的", "text": description},
+                    {"title": "下一次渐进跑", "text": action + terrain}]
+        if difference >= meaningful:
+            description = "后程明显掉速，看得出前段和后段的配速分配不一样。"
+            if reliable_hr and high / measured >= .15:
+                description += f"有效心率里约有 {high / measured:.0%} 在 Z4–Z5，整趟有一定强度。"
+            action = (f"如果是平路匀速课，下次前 2 公里先试约 {pace_text(early + 10)} 到 "
+                      f"{pace_text(early + 15)}/公里，中段再回到计划配速。看最后 3 公里能否维持，而不是靠冲刺补均配。")
+            return [{"title": "配速分配", "text": description},
+                    {"title": "下一次匀速跑", "text": action + terrain}]
+
+    if hard_session:
+        observed = []
+        if effect is not None:
+            observed.append(f"Garmin 有氧效果 {effect:g}/5")
+        if reliable_hr and high:
+            observed.append(f"有效心率中 Z4–Z5 占 {high / measured:.0%}")
+        evidence = ("这次" + "，".join(observed) + "。") if observed else "Garmin 把这次标成了高强度训练。"
+        return [{"title": "强度与恢复", "text": evidence + "把快段的负荷算进本周安排。下一次跑步先做能轻松交谈的恢复跑，"
+                 "前 10 分钟若腿仍沉或呼吸偏重，就缩短这趟，等状态回来再排质量课。" + terrain}]
+    if reliable_hr and low / measured >= .70:
+        minutes = round(duration / 60)
+        return [{"title": "有氧执行", "text": f"这次跑了 {minutes} 分钟，有效心率有 {low / measured:.0%} 在 Z2 或以下。"
+                 "如果原计划是轻松跑，这样的强度分配很合适。下一次沿用这个时长，最后 10 分钟也保持能完整说一句话。" + terrain}]
+    if len(complete) >= 4:
+        action = f"下次在相似路线试着守住约 {pace_text(mean(row['pace'] for row in complete))}/公里"
+        action += "，看最后 10 分钟还能不能维持同样的呼吸和步幅。"
+        if not reliable_hr:
+            action += "这次心率覆盖不足，可以记下末段 RPE，和下次同配速的体感对照。"
+        return [{"title": "节奏复盘", "text": "这一趟前后段配速差不大。"}, {"title": "下次对照", "text": action + terrain}]
+    if duration:
+        intro = f"这次计时约 {round(duration / 60)} 分钟"
+        intro += f"，Garmin 平均心率 {round(average_hr)} bpm" if average_hr else ""
+        text = intro + "。完整分段有限，下次可以手动标记热身结束和主训练结束，复盘时就能单独对照主段的配速和体感。"
     else:
-        execution = None
-    return [{"title": "强度安排", "text": intensity}] + ([{"title": "下次怎么跑", "text": execution}] if execution else [])
+        text = "这条记录缺少计时或分段。下次开启活动计时并保留分圈，复盘时就能看出快段落在哪里。"
+    return [{"title": "下次怎么记录", "text": text}]
 
 
 def review(activity, original, zone_data, fallback=None):
@@ -299,7 +374,8 @@ def review(activity, original, zone_data, fallback=None):
     if zone_seconds >= 180:
         biggest = max(zones, key=lambda z: z["seconds"])
         fraction = round(100 * biggest["seconds"] / zone_seconds)
-        notes.append(f"按 Garmin 当前区间设置，有效心率计时主要落在 {biggest['name']}（{fraction}%）。")
+        coverage = f"；约覆盖计时用时的 {min(1, zone_seconds / duration):.0%}" if duration else ""
+        notes.append(f"有效心率采样中，{biggest['name']} 所占时间最多（{fraction}%{coverage}）。")
     cad = reference
     metric_values = [p["cadence"] for p in points if p["cadence"] is not None]
     if cad is None and metric_values:
@@ -313,12 +389,13 @@ def review(activity, original, zone_data, fallback=None):
                              "pace": sec_per_km(meters, seconds), "hr": number(lap.get("avg_heart_rate"), 25, 250),
                              "cadence": round(raw_cad * multiplier) if raw_cad else None})
     profile = zone_profile(zone_data)
+    average_hr = number(raw.get("averageHR"), 25, 250)
     return {
         "id": str(activity.get("activityId") or (fallback or {}).get("id") or ""),
         "date": iso_day(start), "name": str(activity.get("activityName") or "Garmin 跑步")[:120],
         "type": sport, "meters": distance, "seconds": duration, "elapsed": elapsed,
         "pace": sec_per_km(distance, duration),
-        "avgHR": number(raw.get("averageHR"), 25, 250), "maxHR": number(raw.get("maxHR"), 25, 250),
+        "avgHR": average_hr, "maxHR": number(raw.get("maxHR"), 25, 250),
         "cadence": cad, "elevation": elevation_gain, "effect": number(raw.get("trainingEffect"), 0, 5),
         "anaerobic": number(raw.get("anaerobicTrainingEffect"), 0, 5),
         "load": number(raw.get("activityTrainingLoad")), "stride": number(raw.get("strideLength")),
@@ -328,7 +405,7 @@ def review(activity, original, zone_data, fallback=None):
         "thresholdHR": number(raw.get("lactateThresholdHeartRate"), 60, 240),
         "laps": segments[:250], "zones": zones, "notes": notes, "zoneProfile": profile,
         "coach": coaching(split_data, segments, zones, duration, number(raw.get("trainingEffect"), 0, 5),
-                          raw.get("trainingEffectLabel")),
+                          raw.get("trainingEffectLabel"), elevation_gain, distance, average_hr),
         "hasFit": bool(points),
     }
 
@@ -351,4 +428,4 @@ def demo_review(activity):
             "avgHR": 147, "maxHR": 159, "cadence": 174, "elevation": 25,
             "anaerobic": .1, "stride": 108, "contact": 244, "oscillation": 7.9, "power": 245,
             "series": data, "splits": splits, "laps": [], "zones": [], "notes": notes, "hasFit": True,
-            "coach": coaching(splits, [], [], duration, activity.get("effect"))}
+            "coach": coaching(splits, [], [], duration, activity.get("effect"), average_hr=147)}

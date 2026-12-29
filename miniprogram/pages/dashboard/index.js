@@ -15,7 +15,7 @@ const healthMetrics = [
 ];
 const readingSources = {
   manual: "手动录入", garmin_activity: "Garmin 活动", garmin_zone: "Garmin 心率区间",
-  demo: "示例", estimate_split: "近期分段估算", estimate_benchmark: "参考成绩估算"
+  demo: "示例", rolling: "近期表现估算", garmin_old: "Garmin 历史记录", estimate_benchmark: "手填成绩估算"
 };
 const zoneMethods = {
   LACTATE_THRESHOLD: "乳酸阈值心率", HR_RESERVE: "储备心率", MAX_HEART_RATE: "最大心率"
@@ -48,7 +48,8 @@ function zones(profile) {
 
 function sessions(group, dashboard) {
   const reading = dashboard.trainingMetrics.readings.thresholdPace;
-  const refs = intervals.preset({}, reading && { ...reading, source: readingSources[reading.source] }, dashboard.raceGoal);
+  const refs = intervals.preset({}, reading && reading.source !== "garmin_old" &&
+    { ...reading, source: readingSources[reading.source] }, dashboard.raceGoal);
   return group.sessions.map((item) => {
     const result = intervals.workout(group, item, refs, dashboard.trainingMetrics.recentWeeklyKm);
     return {
@@ -121,12 +122,16 @@ Page({
       if (!this.active || !token || token !== app.token) return;
       const previous = this.data.dashboard;
       const readings = dashboard.trainingMetrics.readings;
+      const estimate = dashboard.trainingMetrics.paceEstimate;
       const snapshot = {
         dashboard, totals: totals(dashboard.runningTotals),
         healthCards: healthMetrics.map((metric) => ({ ...this.data.healthMetrics.find((item) => item.id === metric.id),
           value: metric.format(dashboard.health[metric.id]) })),
         thresholdPace: readings.thresholdPace ? fmt.clock(readings.thresholdPace.value) + " /km" : "—",
         thresholdPaceSource: readingSources[readings.thresholdPace?.source] || "",
+        paceEstimate: estimate?.source === "rolling" ?
+          fmt.clock(estimate.value) + " /km · 近 " + dashboard.trainingMetrics.referenceDays + " 天有 " + estimate.efforts +
+            " 天可用表现" + (estimate.trainingReady ? "" : " · 暂作参考") : "",
         thresholdHeart: fmt.number(readings.thresholdHR?.value, " bpm"),
         thresholdHeartSource: readingSources[readings.thresholdHR?.source] || "",
         zones: zones(dashboard.trainingMetrics.zones),

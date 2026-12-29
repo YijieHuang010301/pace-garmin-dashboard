@@ -109,6 +109,7 @@ def activity_record(row):
         return None
     # Garmin's activity search exposes this speed in cm/ms, unlike the detail API's m/s.
     threshold_speed = number(row.get("getlactateThresholdSpeed"), .1, 1)
+    event = row.get("eventType")
     return {
         "id": str(identifier), "date": day, "start": start,
         "name": str(row.get("activityName") or "Garmin 活动")[:120],
@@ -118,6 +119,12 @@ def activity_record(row):
         "avgHR": number(row.get("averageHR"), 30, 250),
         "cadence": number(row.get("averageRunningCadenceInStepsPerMinute"), 1, 260),
         "best5k": number(row.get("fastestSplit_5000"), 720, 7200),
+        "best10k": number(row.get("fastestSplit_10000"), 1200, 14400),
+        "best15k": number(row.get("fastestSplit_15000"), 1800, 21600),
+        "bestHalf": number(row.get("fastestSplit_21098") or row.get("fastestSplit_21097"), 2400, 25200),
+        "eventType": event.get("typeKey") if isinstance(event, dict) else None,
+        "effectLabel": row.get("trainingEffectLabel"),
+        "elapsed": number(row.get("elapsedDuration")),
         "thresholdPace": threshold_pace(threshold_speed * 10) if threshold_speed is not None else None,
         "thresholdHR": number(row.get("lactateThresholdBpm"), 60, 240),
         "vo2max": number(row.get("vO2MaxValue"), 10, 100),

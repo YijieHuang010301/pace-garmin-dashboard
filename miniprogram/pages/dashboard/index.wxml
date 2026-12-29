@@ -64,6 +64,7 @@
             <view><text class="subtle">阈值配速</text><text class="metric">{{thresholdPace}}</text><text class="subtle">{{thresholdPaceSource}}</text></view>
             <view><text class="subtle">阈值心率</text><text class="metric">{{thresholdHeart}}</text><text class="subtle">{{thresholdHeartSource}}</text></view>
           </view>
+          <text wx:if="{{paceEstimate}}" class="subtle">训练参考 {{paceEstimate}}</text>
           <text wx:if="{{zoneMethod}}" class="subtle">分区依据 · {{zoneMethod}}</text>
           <view class="row" wx:for="{{zones}}" wx:key="name"><text>{{item.name}}</text><text>{{item.value}} bpm</text></view>
         </view>

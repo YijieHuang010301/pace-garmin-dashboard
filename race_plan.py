@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from math import ceil
 
 from garmin import number, running
+from performance import estimate_time, threshold_equivalent_pace
 
 
 DISTANCES = {"5k": (5000, "5 公里"), "10k": (10000, "10 公里"),
@@ -31,15 +32,6 @@ def pace_range(seconds, low_speed, high_speed):
     return [round(seconds / high_speed), round(seconds / low_speed)]
 
 
-def estimate_time(seconds, have_m, want_m):
-    return seconds * (want_m / have_m) ** 1.06
-
-
-def threshold_equivalent_pace(benchmark):
-    distance_in_hour = benchmark["meters"] * (3600 / benchmark["seconds"]) ** (1 / 1.06)
-    return 3600000 / distance_in_hour
-
-
 def goal_inputs(payload, today, activities):
     race = iso(payload.get("raceDate"))
     distance = payload.get("distance")
@@ -66,22 +58,24 @@ def goal_inputs(payload, today, activities):
         raise ValueError("近况周跑量请输入 0 至 220 公里。")
     runs = [a for a in activities if running(a.get("type")) and a.get("meters")]
     total = sum(a["meters"] for a in runs)
-    bests = [(a["best5k"], a["date"]) for a in runs if a.get("best5k")]
     default_base = round(total / 4000, 1)
     baseline = numeric_base if numeric_base is not None else default_base
     longest = max((a["meters"] / 1000 for a in runs), default=0)
     hint = None
     if benchmark_seconds:
         hint = {"meters": DISTANCES[benchmark_key][0], "seconds": benchmark_seconds, "source": "manual", "date": None}
-    elif bests:
-        seconds, day = min(bests)
-        hint = {"meters": 5000, "seconds": seconds, "source": "recent", "date": day}
     return {
         "start": today.isoformat(), "raceDate": race.isoformat(), "distance": distance,
         "finishSeconds": round(finish), "frequency": frequency, "weeklyKm": numeric_base,
         "benchmarkDistance": benchmark_key if benchmark_seconds else None,
         "benchmarkSeconds": benchmark_seconds, "baseKm": baseline, "longestKm": longest, "benchmark": hint,
     }
+
+
+def refresh_benchmark(goal, reference):
+    if not goal or (goal.get("benchmark") or {}).get("source") == "manual":
+        return goal
+    return {**goal, "benchmark": reference if reference and reference["trainingReady"] else None}
 
 
 def goal_summary(goal):
@@ -91,9 +85,15 @@ def goal_summary(goal):
     paces = {}
     equivalent = None
     if benchmark:
-        threshold = threshold_equivalent_pace(benchmark)
-        at_5k = estimate_time(benchmark["seconds"], benchmark["meters"], 5000) / 5
-        at_goal = estimate_time(benchmark["seconds"], benchmark["meters"], meters)
+        if benchmark["source"] == "rolling":
+            threshold = benchmark["pace"]
+            hour_meters = 3600000 / threshold
+            at_5k = estimate_time(3600, hour_meters, 5000) / 5
+            at_goal = estimate_time(3600, hour_meters, meters)
+        else:
+            threshold = threshold_equivalent_pace(benchmark)
+            at_5k = estimate_time(benchmark["seconds"], benchmark["meters"], 5000) / 5
+            at_goal = estimate_time(benchmark["seconds"], benchmark["meters"], meters)
         equivalent = round(at_goal)
         paces = {"easy": pace_range(threshold, .72, .82), "long": pace_range(threshold, .74, .83),
                  "threshold": pace_range(threshold, .96, 1.01), "interval": pace_range(at_5k, .97, 1.02)}

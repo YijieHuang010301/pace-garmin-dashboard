@@ -103,7 +103,8 @@ async function refresh(force = false) {
   if (request !== refreshIndex) return data;
   const changed = !data || data.settings.timezone !== next.settings.timezone ||
     ["date","connected","busy","lastSync","error","yearTrendCached"].some(key => data[key] !== next[key]) ||
-    JSON.stringify(data.runningTotals) !== JSON.stringify(next.runningTotals);
+    JSON.stringify(data.runningTotals) !== JSON.stringify(next.runningTotals) ||
+    JSON.stringify(data.trainingMetrics) !== JSON.stringify(next.trainingMetrics);
   data = next;
   if (force || changed) render();
   scheduleRefresh();

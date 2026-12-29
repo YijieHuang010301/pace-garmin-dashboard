@@ -87,7 +87,8 @@ const paceSport = (() => {
 
   function beforeRender() {
     charts = new Map();
-    const key = `${data.connected}/${data.region}/${data.lastSync}`;
+    const benchmark = data.raceGoal?.benchmark;
+    const key = `${data.connected}/${data.region}/${data.lastSync}/${benchmark?.source}/${benchmark?.pace}/${benchmark?.date}`;
     if (key !== source) {
       source = key;
       history = undefined;
@@ -329,7 +330,7 @@ const paceSport = (() => {
       <h2>${escapeHtml(run.name)}</h2><p>${run.date?short(run.date):"Garmin 记录"} · 跑步复盘</p></div></div>
       <section class="sport-stat-grid" aria-label="跑步摘要">${metrics.map(x=>stat(...x)).join("")}</section>
       <section class="card sport-card sport-insight">${header("本次训练总结")}<ul>${run.notes.map(note=>`<li>${escapeHtml(note)}</li>`).join("")}</ul></section>
-      <section class="card sport-card coach-card">${header("教练点评", "", "根据本次记录给出的训练建议")}
+      <section class="card sport-card coach-card">${header("教练点评")}
       <dl>${(run.coach || []).map(item=>`<div><dt>${escapeHtml(item.title)}</dt><dd>${escapeHtml(item.text)}</dd></div>`).join("")}</dl></section>
       ${runChart(run)}${splitTable(run)}${zonesCard(run)}
       ${has(run.thresholdPace) || has(run.thresholdHR)?`<section class="card sport-card">${header("Garmin 阈值记录")}
@@ -414,9 +415,8 @@ const paceSport = (() => {
 
   function sourceText(reading) {
     if (!reading) return "";
-    const descriptions = {garmin_activity:"Garmin 活动", garmin_zone:"Garmin 阈值区间设置",
-      manual:"手动录入", demo:"示例", estimate_benchmark:"按近期成绩估算",
-      estimate_split:"按 Garmin 5 公里分段估算"};
+    const descriptions = {garmin_activity:"Garmin 活动", garmin_old:"Garmin 历史记录", garmin_zone:"Garmin 阈值区间设置",
+      manual:"手动录入", demo:"示例", estimate_benchmark:"按手填成绩估算", rolling:"近期表现估算"};
     const prefix = descriptions[reading.source] || "";
     return reading.date ? `${prefix} · ${short(reading.date)}` : prefix;
   }
@@ -432,8 +432,12 @@ const paceSport = (() => {
   }
 
   function trainingSection() {
-    const {readings,zones} = data.trainingMetrics;
+    const {readings,zones,paceEstimate,referenceDays} = data.trainingMetrics;
     const pace = readings.thresholdPace, heart = readings.thresholdHR, vo2max = readings.vo2max;
+    const estimateNote = paceEstimate?.source === "rolling" ?
+      `训练参考 ${runningTime(paceEstimate.value)}/公里 · 近 ${referenceDays} 天有 ${paceEstimate.efforts} 天可用表现，最长约 ${km(paceEstimate.maxMeters)} 公里。` +
+      (!paceEstimate.trainingReady ? " 样本仍偏少或偏短，暂不用于自动处方。" : "") :
+      !data.connected || paceEstimate ? "" : "同步后会从近期比赛或高强度连续分段估算一小时等效配速。";
     const basis = zones ? [
       has(zones.maxHR) && `最大心率 ${zones.maxHR} bpm`,
       has(zones.restingHR) && `划区用静息心率 ${zones.restingHR} bpm`,
@@ -446,6 +450,7 @@ const paceSport = (() => {
         ${stat("阈值心率",heart?heart.value:"—",heart?"bpm":"",sourceText(heart)||"待 Garmin 记录或录入")}
         ${stat("跑步 VO₂ max",vo2max?value("",vo2max.value):"—",vo2max?"ml/kg/min":"",sourceText(vo2max)||"待设备记录")}
       </div>
+      ${estimateNote? `<p class="small-print">${escapeHtml(estimateNote)}</p>` : ""}
       <div class="physiology-zones">${header("心率区间",
       '<button class="link-button" data-sport="interval-jump">间歇参考 →</button>',zoneDescription(zones))}
       ${zones ? `<div class="zone-scale">${zones.zones.map((zone,i) => `<div style="--zone-color:${zonePalette[i+1]}">
@@ -577,7 +582,8 @@ const paceSport = (() => {
   }
 
   function intervalPanel() {
-    const reading = data.trainingMetrics.readings.thresholdPace;
+    const paceReading = data.trainingMetrics.readings.thresholdPace;
+    const reading = paceReading?.source === "garmin_old" ? null : paceReading;
     const weekly = data.raceGoal?.baseKm ?? data.trainingMetrics.recentWeeklyKm;
     const groups = paceIntervals.groups;
     const group = groups.find(item=>item.id===intervalGroup);
@@ -662,7 +668,7 @@ const paceSport = (() => {
     const paces = Object.entries(goal.paces);
     const names = {easy:"轻松跑",long:"长距离",threshold:"阈值",interval:"间歇",specific:"专项"};
     const origin = goal.benchmark?.source === "manual" ? "使用填写的近期比赛或测试成绩" :
-      goal.benchmark?.source === "recent" ? `使用 Garmin ${short(goal.benchmark.date)} 活动内的最快 5 公里分段作为估算参考` :
+      goal.benchmark?.source === "rolling" ? `用近 ${data.trainingMetrics.referenceDays} 天 ${goal.benchmark.efforts} 天的有效表现估算，随同步更新训练配速` :
       "还没有可用的近期成绩，训练先用体感强度。可在编辑目标时补填最近成绩。";
     return `<section class="card sport-card race-target">
       ${header(goal.label, '<button class="button" data-sport="goal-edit">编辑目标</button>',
