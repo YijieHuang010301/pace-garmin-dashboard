@@ -1,0 +1,24 @@
+[Unit]
+Description=Pace Garmin Dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=pace
+Group=pace
+WorkingDirectory=/opt/pace
+EnvironmentFile=/etc/pace/pace.env
+StateDirectory=pace
+StateDirectoryMode=0700
+Environment=PACE_DATA_DIR=/var/lib/pace
+ExecStart=/opt/pace/.venv/bin/gunicorn --bind 127.0.0.1:3000 --workers 1 --threads 8 app:app
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -46,6 +46,8 @@ PACE_TRUST_PRIVATE_PROXY=1 gunicorn --bind 0.0.0.0:3000 --workers 1 --threads 8 
 
 ### 常驻托管
 
+中国内地云主机可用 [Linux 常驻部署配置](deploy/linux/) 运行微信小程序后端。该配置通过 systemd 管理 Gunicorn，通过 Caddy 提供 HTTPS，并把加密数据保存在独立目录。
+
 `render.yaml` 配置了 Render 新加坡的付费常驻 Web 服务、1 GB 持久磁盘和一个 Gunicorn worker。在 Render 创建 Blueprint 时选择本仓库的 `main` 分支，检查费用后再确认创建。服务会随 `main` 的更新自动部署，磁盘会保留现有数据。Render 为服务提供 HTTPS，并在首次创建时生成 `PACE_ACCESS_PASSWORD`。从服务的 Environment 页面取得密码后，以用户名 `pace` 登录看板。公开的 `/healthz` 仅返回固定的服务状态。
 
 迁移现有安装时，通过主机的私有通道备份并恢复 `state.enc` 及对应的 `storage.key`（或配置原 `PACE_ENCRYPTION_KEY`），在目标服务停止写入时恢复到 `PACE_DATA_DIR`，再重启并验证同步。全新安装可通过看板重新连接 Garmin。
