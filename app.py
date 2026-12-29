@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.fernet import Fernet
 from flask import Flask, jsonify, render_template, request, session, url_for
+from itsdangerous import BadData, URLSafeTimedSerializer
+import requests
 
 from garmin import GarminError, REGIONS, clear_token, fetch_snapshot, fetch_trend_history, list_runs, number, run_detail, running
 from health_analysis import trends as health_trends
@@ -28,8 +30,15 @@ ROOT = Path(__file__).resolve().parent
 STORE = Path(os.environ.get("PACE_DATA_DIR", ROOT / "private"))
 STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
 ACCESS_PASSWORD = os.environ.get("PACE_ACCESS_PASSWORD")
+WECHAT_APP_ID = os.environ.get("PACE_WECHAT_APP_ID")
+WECHAT_APP_SECRET = os.environ.get("PACE_WECHAT_APP_SECRET")
+WECHAT_ENROLLMENT_CODE = os.environ.get("PACE_WECHAT_ENROLLMENT_CODE", "")
 if not ACCESS_PASSWORD and os.environ.get("PACE_TRUST_PRIVATE_PROXY") != "1":
     raise RuntimeError("Configure PACE_ACCESS_PASSWORD or run behind an authenticated private proxy.")
+if bool(WECHAT_APP_ID) != bool(WECHAT_APP_SECRET) or (WECHAT_APP_ID and not ACCESS_PASSWORD):
+    raise RuntimeError("WeChat requires the AppID, AppSecret and a separate web dashboard password.")
+if WECHAT_ENROLLMENT_CODE and len(WECHAT_ENROLLMENT_CODE) < 32:
+    raise RuntimeError("Use a random WeChat enrollment code of at least 32 characters.")
 
 
 def atomic_write(path, data):
@@ -54,6 +63,8 @@ def private_key():
 
 SECRET = private_key()
 CIPHER = Fernet(SECRET)
+WECHAT_SESSION = URLSafeTimedSerializer(SECRET, salt=f"pace-wechat:{WECHAT_APP_ID}")
+WECHAT_SESSION_SECONDS = 12 * 60 * 60
 STATE_FILE = STORE / "state.enc"
 DEFAULT_SETTINGS = {"auto": True, "time": "07:30", "timezone": "UTC", "goal": 150, "focus": "balanced"}
 STATE = {"settings": dict(DEFAULT_SETTINGS), "connection": None, "snapshot": None,
@@ -88,12 +99,29 @@ def commit(**changes):
     STATE.update(changes)
 
 
+def valid_wechat_session(token):
+    if not WECHAT_APP_ID or not token or len(token) > 512:
+        return False
+    try:
+        subject = WECHAT_SESSION.loads(token, max_age=WECHAT_SESSION_SECONDS)
+    except BadData:
+        return False
+    with LOCK:
+        return isinstance(subject, str) and subject == STATE.get("wechatOwner")
+
+
 @app.before_request
 def authorize():
-    if request.endpoint == "health_check":
+    if request.endpoint in {"health_check", "wechat_login"}:
+        return
+    auth = request.authorization
+    if request.path.startswith("/api/") and auth and auth.type == "bearer":
+        if not valid_wechat_session(auth.token):
+            return fail("微信登录已失效，请重新登录。", 401)
+        if request.method not in {"GET", "HEAD"} and not request.is_json:
+            return fail("请求格式不正确。", 415)
         return
     if ACCESS_PASSWORD:
-        auth = request.authorization
         if not auth or auth.type != "basic" or not hmac.compare_digest(
             (auth.password or "").encode(), ACCESS_PASSWORD.encode()
         ):
@@ -233,6 +261,42 @@ def auto_loop():
 @app.get("/healthz")
 def health_check():
     return "ok\n", 200, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}
+
+
+@app.post("/api/wechat/login")
+def wechat_login():
+    if not WECHAT_APP_ID:
+        return fail("服务器尚未启用微信登录。", 503)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return fail("请求格式不正确。")
+    code = payload.get("code")
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", code):
+        return fail("微信登录凭证无效，请重试。", 400)
+    try:
+        result = requests.get("https://api.weixin.qq.com/sns/jscode2session", params={
+            "appid": WECHAT_APP_ID, "secret": WECHAT_APP_SECRET, "js_code": code,
+            "grant_type": "authorization_code",
+        }, timeout=8, allow_redirects=False)
+        result.raise_for_status()
+        reply = result.json()
+    except (ValueError, requests.RequestException):
+        return fail("暂时无法连接微信登录服务，请稍后再试。", 502)
+    openid = reply.get("openid") if isinstance(reply, dict) else None
+    if not isinstance(openid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", openid):
+        return fail("微信登录凭证未通过验证，请重新登录。", 401)
+    with LOCK:
+        owner = STATE.get("wechatOwner")
+        if owner is None:
+            enrollment = payload.get("enrollment")
+            if not WECHAT_ENROLLMENT_CODE or not isinstance(enrollment, str) or not hmac.compare_digest(
+                enrollment.encode(), WECHAT_ENROLLMENT_CODE.encode()
+            ):
+                return jsonify(error="首次使用需要输入看板绑定码。", enrollmentRequired=True), 403
+            commit(wechatOwner=openid)
+        elif owner != openid:
+            return fail("这个微信账号没有访问此看板的权限。", 403)
+        return jsonify(token=WECHAT_SESSION.dumps(openid))
 
 
 @app.get("/")

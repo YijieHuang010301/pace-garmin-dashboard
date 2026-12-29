@@ -1,0 +1,10 @@
+{
+  "pages": ["pages/dashboard/index", "pages/run/index"],
+  "window": {
+    "navigationBarTitleText": "Pace",
+    "navigationBarBackgroundColor": "#f5f5f7",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f5f5f7"
+  },
+  "style": "v2"
+}

@@ -1,0 +1,191 @@
+<view class="page">
+  <view class="heading">
+    <text class="title">Pace</text>
+    <text wx:if="{{dashboard}}" class="subtle">{{dashboard.date}} · {{dashboard.connected ? 'Garmin' : '示例数据'}}</text>
+  </view>
+  <view wx:if="{{error}}" class="notice" role="alert">{{error}}</view>
+  <view wx:if="{{!authorized}}" class="card">
+    <text class="section-title">个人训练看板</text>
+    <form bindsubmit="login">
+      <label wx:if="{{enrollmentRequired}}" class="field">一次性绑定码
+        <input name="enrollment" password placeholder="输入看板绑定码" />
+      </label>
+      <button class="primary" form-type="submit" loading="{{authBusy}}" disabled="{{authBusy}}">{{enrollmentRequired ? '绑定这个微信账号' : '微信登录'}}</button>
+    </form>
+  </view>
+  <block wx:elif="{{dashboard}}">
+    <view wx:if="{{tab === 0}}">
+      <view class="card hero">
+        <text class="section-title">跑量概览</text>
+        <view class="metrics">
+          <view wx:for="{{totals}}" wx:key="key">
+            <text class="subtle">{{item.label}}</text>
+            <text class="metric">{{item.value}}</text>
+            <text class="subtle">{{item.note}}</text>
+          </view>
+        </view>
+        <button wx:if="{{!dashboard.yearTrendCached}}" class="text-button" bindtap="openYear">查看并同步全年趋势</button>
+      </view>
+      <view class="card">
+        <text class="section-title">身体状态</text>
+        <view class="metrics">
+          <view wx:for="{{healthCards}}" wx:key="id"><text class="subtle">{{item.name}}</text><text class="metric">{{item.value}}</text></view>
+        </view>
+      </view>
+      <view class="card">
+        <text class="section-title">接下来 7 天</text>
+        <view class="row" wx:for="{{dashboard.plan}}" wx:key="date">
+          <view><text>{{item.name}}</text><text class="subtle">{{item.date}}</text></view>
+          <text class="subtle">{{item.minutes ? item.minutes + ' 分钟' : '休息'}}</text>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{tab === 1}}">
+      <view class="switcher">
+        <button class="{{section === 'runs' ? 'selected' : ''}}" data-section="runs" bindtap="chooseSection">跑步记录</button>
+        <button class="{{section === 'trend' ? 'selected' : ''}}" data-section="trend" bindtap="chooseSection">跑量趋势</button>
+        <button class="{{section === 'plan' ? 'selected' : ''}}" data-section="plan" bindtap="chooseSection">训练计划</button>
+      </view>
+      <block wx:if="{{section === 'runs'}}">
+        <view class="card">
+          <text class="section-title">近期跑步</text>
+          <button wx:for="{{runs}}" wx:key="id" class="row list-button" data-id="{{item.id}}" bindtap="openRun">
+            <view><text>{{item.name}}</text><text class="subtle">{{item.date}} · {{item.duration}}</text></view><text>{{item.distance}} ›</text>
+          </button>
+          <text wx:if="{{runsBusy}}" class="subtle">正在读取跑步记录…</text>
+          <text wx:elif="{{runsLoaded && !runs.length}}" class="subtle">这个时间范围内还没有跑步记录。</text>
+          <button wx:if="{{more}}" class="secondary" bindtap="loadRuns" disabled="{{runsBusy}}">加载更多</button>
+          <button wx:elif="{{!runsLoaded && !runsBusy && error}}" class="secondary" bindtap="loadSection">重试</button>
+        </view>
+        <view class="card">
+          <text class="section-title">阈值与心率区间</text>
+          <view class="metrics">
+            <view><text class="subtle">阈值配速</text><text class="metric">{{thresholdPace}}</text><text class="subtle">{{thresholdPaceSource}}</text></view>
+            <view><text class="subtle">阈值心率</text><text class="metric">{{thresholdHeart}}</text><text class="subtle">{{thresholdHeartSource}}</text></view>
+          </view>
+          <text wx:if="{{zoneMethod}}" class="subtle">分区依据 · {{zoneMethod}}</text>
+          <view class="row" wx:for="{{zones}}" wx:key="name"><text>{{item.name}}</text><text>{{item.value}} bpm</text></view>
+        </view>
+      </block>
+
+      <block wx:if="{{section === 'plan'}}">
+        <view class="card">
+          <text class="section-title">比赛目标</text>
+          <text wx:if="{{planLoading}}" class="subtle">正在读取课表…</text>
+          <block wx:if="{{race && race.goal}}">
+            <text class="metric">{{race.goal.label}}</text>
+            <text class="subtle">{{race.goal.raceDate}} · 目标配速 {{race.goal.paceLabel}}</text>
+          </block>
+          <button class="secondary" bindtap="editGoal">{{race && race.goal ? '编辑目标' : '设置目标'}}</button>
+          <form wx:if="{{editingGoal}}" bindsubmit="saveGoal">
+            <picker range="{{distances}}" range-key="label" value="{{goalDistance}}" bindchange="selectGoalDistance"><view class="field">距离 · {{distances[goalDistance].label}}</view></picker>
+            <picker mode="date" value="{{goalDate}}" start="{{dashboard.date}}" bindchange="selectGoalDate"><view class="field">比赛日 · {{goalDate}}</view></picker>
+            <label class="field">目标完赛时间<input name="finish" value="{{goalTime}}" placeholder="时:分:秒" /></label>
+            <label class="field">每周跑步天数<input name="frequency" type="number" value="{{race.goal.frequency || 4}}" /></label>
+            <label class="field">近期周跑量（选填）<input name="volume" type="digit" value="{{race.goal.weeklyKm}}" placeholder="公里" /></label>
+            <picker range="{{distances}}" range-key="label" value="{{benchmarkDistance}}" bindchange="selectBenchmarkDistance"><view class="field">参考成绩距离 · {{distances[benchmarkDistance].label}}</view></picker>
+            <label class="field">近期参考成绩（选填）<input name="benchmark" value="{{benchmarkTime}}" placeholder="时:分:秒" /></label>
+            <button class="primary" form-type="submit" disabled="{{saving}}">生成训练计划</button>
+          </form>
+        </view>
+        <view class="card" wx:if="{{race && race.week}}">
+          <view class="row">
+            <button class="pager" data-week="{{race.week.index - 1}}" disabled="{{race.week.index === 0 || planLoading}}" bindtap="loadPlan">上一周</button>
+            <text>{{race.week.start}} · {{race.week.phase}}</text>
+            <button class="pager" data-week="{{race.week.index + 1}}" disabled="{{race.week.index + 1 >= race.weeks.length || planLoading}}" bindtap="loadPlan">下一周</button>
+          </view>
+          <view wx:for="{{race.week.days}}" wx:key="date" class="workout">
+            <text class="subtle">{{item.date}}</text>
+            <text class="strong">{{item.name}}　{{item.duration}}</text>
+            <text class="subtle">{{item.paceLabel || item.detail}}</text>
+            <view wx:for="{{item.blocks}}" wx:for-item="block" wx:key="i" class="block">
+              {{block.label}} {{block.reps ? block.reps + ' × ' : ''}}{{block.minutes ? block.minutes + ' 分钟' : ''}} {{block.paceLabel}} {{block.recoveryLabel}}
+            </view>
+          </view>
+        </view>
+        <view class="card">
+          <text class="section-title">间歇课表参考</text>
+          <picker range="{{intervalGroups}}" value="{{intervalGroup}}" bindchange="selectInterval"><view class="field">{{intervalGroups[intervalGroup]}} ›</view></picker>
+          <view wx:for="{{intervalSessions}}" wx:key="id" class="workout">
+            <text class="strong">{{item.label}} · {{item.sets}} {{item.steps.length ? '轮' : '组'}}</text>
+            <text class="subtle">{{item.pace}}</text>
+            <text class="subtle">单组 {{item.time}} · 组间 {{item.rest}}</text>
+            <text wx:if="{{item.note}}" class="subtle">{{item.note}}</text>
+            <view class="block" wx:for="{{item.steps}}" wx:key="i" wx:for-item="step">{{step.label}} · {{step.time}} · {{step.rest}}</view>
+          </view>
+        </view>
+      </block>
+    </view>
+
+    <view wx:if="{{tab === 2 || tab === 1 && section === 'trend'}}" class="card">
+      <text class="section-title">{{tab === 2 ? '身体趋势' : '跑量趋势'}}</text>
+      <picker wx:if="{{tab === 2}}" range="{{healthMetrics}}" range-key="name" value="{{healthMetric}}" bindchange="selectHealthMetric">
+        <view class="field">{{healthMetrics[healthMetric].name}} ›</view>
+      </picker>
+      <view class="switcher inside">
+        <button wx:for="{{periods}}" wx:key="days" class="{{period === item.days ? 'selected' : ''}}" data-days="{{item.days}}" bindtap="choosePeriod">{{item.name}}</button>
+      </view>
+      <text wx:if="{{trendLoading || trend && trend.pending}}" class="subtle">正在同步所选时段，请稍候…</text>
+      <block wx:elif="{{trend && !trend.ready}}">
+        <text class="subtle">{{trend.error || '所选时段的数据尚未同步完成。'}}</text>
+        <button class="text-button" bindtap="loadTrend">重新检查</button>
+      </block>
+      <block wx:elif="{{trend && trend.ready}}">
+        <text class="subtle">{{trend.fromDate}} 至 {{trend.toDate}} · {{trend.grouping === 'month' ? '按月' : trend.grouping === 'week' ? '按周' : '逐日'}}</text>
+        <view wx:if="{{tab === 2}}" class="summary">
+          <text class="strong">{{trend.analysis.context}}</text>
+          <text class="subtle" wx:for="{{trend.analysis.signals}}" wx:key="*this">{{item}}</text>
+        </view>
+        <view class="bar-row" wx:for="{{trendRows}}" wx:key="date">
+          <text>{{item.label}}</text><view class="track"><view class="fill" style="width: {{item.size}}%"></view></view><text>{{item.value}}</text>
+        </view>
+        <view wx:if="{{stageRows.length}}" class="summary">
+          <text class="strong">{{stageGrouping === 'day' ? '最近一晚睡眠阶段' : '最新分组的睡眠阶段均值'}}</text>
+          <text class="subtle">{{stageDate}}</text>
+          <view wx:for="{{stageRows}}" wx:key="label" class="row"><text>{{item.label}}</text><text>{{item.value}}</text></view>
+        </view>
+      </block>
+      <button wx:elif="{{error}}" class="text-button" bindtap="loadTrend">重试</button>
+    </view>
+
+    <view wx:if="{{tab === 3}}">
+      <view class="card">
+        <text class="section-title">Garmin 连接</text>
+        <text class="subtle">{{dashboard.connected ? '已连接' : '尚未连接'}}{{dashboard.busy ? ' · 正在同步' : ''}}</text>
+        <text wx:if="{{dashboard.lastSync}}" class="subtle">上次同步 {{dashboard.lastSync}}</text>
+        <text wx:if="{{dashboard.error}}" class="notice">{{dashboard.error}}</text>
+        <block wx:if="{{dashboard.connected}}">
+          <button class="primary" bindtap="sync" disabled="{{dashboard.busy || saving}}">立即同步</button>
+          <button class="text-button" bindtap="disconnect" disabled="{{dashboard.busy || saving}}">断开连接</button>
+        </block>
+        <form bindsubmit="connect">
+          <picker range="{{regions}}" value="{{region}}" bindchange="selectRegion"><view class="field">账户地区 · {{regions[region]}}</view></picker>
+          <label class="field">时区<input name="zone" value="{{timezone}}" /></label>
+          <label class="field">Garmin 个人 API 密钥<input name="key" password value="{{key}}" bindinput="inputKey" placeholder="仅提交到你的 Pace 服务器" /></label>
+          <button class="secondary" form-type="submit" disabled="{{dashboard.busy || saving}}">{{dashboard.connected ? '更新密钥' : '连接并同步'}}</button>
+        </form>
+      </view>
+      <view class="card">
+        <text class="section-title">同步设置</text>
+        <form bindsubmit="saveSettings">
+          <label class="row">后台每日同步<switch name="auto" checked="{{dashboard.settings.auto}}" /></label>
+          <picker mode="time" value="{{syncTime || dashboard.settings.time}}" bindchange="selectSyncTime">
+            <view class="field">同步时间 · {{syncTime || dashboard.settings.time}}</view>
+          </picker>
+          <label class="field">看板时区<input name="zone" value="{{dashboard.settings.timezone}}" /></label>
+          <label class="field">每周运动时间（分钟）<input name="goal" type="number" value="{{dashboard.settings.goal}}" /></label>
+          <button class="secondary" form-type="submit" disabled="{{saving || dashboard.busy}}">保存设置</button>
+        </form>
+      </view>
+    </view>
+
+    <view class="bottom">
+      <button wx:for="{{tabs}}" wx:key="*this" class="{{tab === index ? 'selected' : ''}}" data-index="{{index}}" bindtap="chooseTab">{{item}}</button>
+    </view>
+  </block>
+  <view wx:else class="card">
+    <text class="subtle">{{error ? '看板加载失败。' : '正在读取训练数据…'}}</text>
+    <button wx:if="{{error}}" class="secondary" bindtap="refresh">重试</button>
+  </view>
+</view>

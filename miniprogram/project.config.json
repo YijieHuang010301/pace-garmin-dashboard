@@ -1,0 +1,9 @@
+{
+  "appid": "touristappid",
+  "projectname": "Pace Garmin",
+  "compileType": "miniprogram",
+  "libVersion": "3.8.0",
+  "miniprogramRoot": "./",
+  "setting": {"urlCheck": true, "es6": true, "minified": true},
+  "packOptions": {"ignore": [{"type": "file", "value": "prepare.mjs"}]}
+}

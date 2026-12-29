@@ -1,0 +1,31 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="card">正在读取跑步分析…</view>
+  <view wx:elif="{{error}}" class="card">
+    <text class="notice">{{error}}</text>
+    <button wx:if="{{expired}}" class="secondary" bindtap="returnToLogin">返回登录</button>
+    <button wx:else class="secondary" bindtap="load">重试</button>
+  </view>
+  <block wx:elif="{{run}}">
+    <view class="card hero">
+      <text class="section-title">{{run.name}}</text><text class="subtle">{{run.date}}</text>
+      <view class="row" wx:for="{{metrics}}" wx:key="name"><text>{{item.name}}</text><text>{{item.value}}</text></view>
+    </view>
+    <view class="card">
+      <text class="section-title">训练总结</text>
+      <text class="subtle" wx:for="{{run.notes}}" wx:key="*this">{{item}}</text>
+      <text wx:if="{{!run.notes.length}}" class="subtle">此记录的总结数据有限。</text>
+      <view wx:for="{{run.coach}}" wx:key="title" class="workout"><text class="strong">{{item.title}}</text><text>{{item.text}}</text></view>
+    </view>
+    <view class="card" wx:if="{{run.zones.length}}">
+      <text class="section-title">心率区间</text>
+      <view class="row" wx:for="{{run.zones}}" wx:key="name"><text>{{item.name}}</text><text>{{item.share}}%</text></view>
+    </view>
+    <view class="card" wx:if="{{splits.length}}">
+      <text class="section-title">分公里</text>
+      <view class="split-grid subtle"><text>距离</text><text>配速</text><text>心率</text><text>步频</text></view>
+      <view class="split-grid row" wx:for="{{splits}}" wx:key="index">
+        <text>{{item.index}} · {{item.km}}</text><text>{{item.pace}}</text><text>{{item.hr}}</text><text>{{item.cadence}}</text>
+      </view>
+    </view>
+  </block>
+</view>
