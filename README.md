@@ -54,6 +54,10 @@ PACE_TRUST_PRIVATE_PROXY=1 gunicorn --bind 0.0.0.0:3000 --workers 1 --threads 8 
 
 手机浏览器可直接打开看板，支持通过浏览器菜单添加到主屏幕。
 
+## Android
+
+[Android 测试版](android/) 支持 Android 8.0 及以上，内置离线示例。可连接自己的 Pace HTTPS 后端，继续使用现有 Garmin 同步和训练分析。
+
 ## 微信小程序
 
 `miniprogram/` 是个人版原生微信小程序，与网页版使用同一个 Flask 服务和加密数据。微信账号首次用绑定码认领这个实例，之后可使用微信登录。一个实例只绑定一个微信所有者。
